@@ -1,0 +1,48 @@
+name: Benchmarks
+
+# Shared CI runners are too noisy for criterion's fine-grained regression detection,
+# so this records trends and publishes reports; pass/fail speed checks are the
+# performance budgets in CI. Compare precisely on your own machine with
+# `cargo bench -- --baseline <name>`.
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86-64
+            os: windows-latest
+            slug: windows-x86_64
+          - name: Linux x86-64
+            os: ubuntu-latest
+            slug: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+
+      - name: Run benchmarks
+        run: cargo bench --locked --bench core
+
+      - name: Upload criterion report
+        uses: actions/upload-artifact@v7
+        with:
+          name: criterion-${{ matrix.slug }}
+          path: target/criterion
+          retention-days: 90

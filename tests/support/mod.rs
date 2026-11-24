@@ -1,0 +1,121 @@
+//! Fixtures shared by the performance budget tests and the criterion benchmarks.
+//!
+//! Benchmarks pull this file in with `#[path = "../tests/support/mod.rs"]`, so the
+//! same folder shapes are measured in both places.
+
+// Each consumer (tests, benches) uses a different subset of these helpers.
+#![allow(dead_code)]
+
+use std::fs::{self, File};
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use fast_explorer::entry::{FileEntry, list_directory};
+use fast_explorer::ops::{ConflictPolicy, OpHandle, Operation, TransferKind};
+use fast_explorer::pane::Tab;
+use fast_explorer::sort::SortSpec;
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use tempfile::TempDir;
+
+/// Files in the flat "large folder" fixture.
+pub const FLAT_FILES: usize = 20_000;
+/// Entries in the in-memory listing used for sort benchmarks (a very large folder).
+pub const BIG_LISTING: usize = 100_000;
+/// Sub-folders in the nested-tree fixture.
+pub const TREE_DIRS: usize = 100;
+/// Files in each sub-folder of the nested-tree fixture.
+pub const TREE_FILES_PER_DIR: usize = 100;
+/// Files copied by the copy benchmark.
+pub const COPY_FILES: usize = 1_000;
+
+/// Realistic, varied name for file number `index`: mixed case, embedded numbers
+/// (so natural sorting has work to do) and several extensions.
+fn file_name(index: usize) -> String {
+    match index % 4 {
+        0 => format!("file_{index}.txt"),
+        1 => format!("Report {index} final.pdf"),
+        2 => format!("IMG_{index:06}.jpg"),
+        _ => format!("notes-{}-{index}.md", index % 97),
+    }
+}
+
+/// Create `count` files in `dir` in parallel, with sizes spread from 0 to 4 KiB.
+///
+/// `set_len` sizes a file without writing its bytes, so fixtures build quickly.
+fn create_files(dir: &Path, count: usize) {
+    (0..count).into_par_iter().for_each(|index| {
+        let file = File::create(dir.join(file_name(index))).expect("create fixture file");
+        file.set_len((index % 4096) as u64)
+            .expect("size fixture file");
+    });
+}
+
+/// A folder with [`FLAT_FILES`] files plus one sub-folder per 20 files.
+pub fn flat_dir() -> TempDir {
+    let temp = tempfile::tempdir().expect("create temp dir");
+    create_files(temp.path(), FLAT_FILES);
+    (0..FLAT_FILES / 20).into_par_iter().for_each(|index| {
+        fs::create_dir(temp.path().join(format!("Folder {index}"))).expect("create fixture dir");
+    });
+    temp
+}
+
+/// A tree of [`TREE_DIRS`] folders holding [`TREE_FILES_PER_DIR`] files each.
+pub fn nested_tree() -> TempDir {
+    let temp = tempfile::tempdir().expect("create temp dir");
+    (0..TREE_DIRS).into_par_iter().for_each(|index| {
+        let dir = temp.path().join(format!("dir_{index}"));
+        fs::create_dir(&dir).expect("create tree dir");
+        create_files(&dir, TREE_FILES_PER_DIR);
+    });
+    temp
+}
+
+/// A folder of [`COPY_FILES`] small files to copy.
+pub fn copy_source() -> TempDir {
+    let temp = tempfile::tempdir().expect("create temp dir");
+    create_files(temp.path(), COPY_FILES);
+    temp
+}
+
+/// An in-memory listing of [`BIG_LISTING`] entries, built by repeating a real listing
+/// of `dir` (listing 100,000 real files would make every run slow to set up).
+pub fn big_listing(dir: &Path) -> Vec<FileEntry> {
+    let listing = list_directory(dir).expect("list fixture dir");
+    listing.iter().cycle().take(BIG_LISTING).cloned().collect()
+}
+
+/// Copy every file in `source` into `destination` through the same background
+/// [`OpHandle`] path the UI uses, blocking until it finishes.
+pub fn copy_all(source: &Path, destination: &Path) {
+    let sources = fs::read_dir(source)
+        .expect("read copy source")
+        .map(|entry| entry.expect("read entry").path())
+        .collect();
+    let operation = Operation::Transfer {
+        kind: TransferKind::Copy,
+        sources,
+        destination: destination.to_path_buf(),
+        policy: ConflictPolicy::Overwrite,
+    };
+    // The worker calls `notify` once, after its report is ready.
+    let (done_sender, done) = mpsc::channel();
+    let handle = OpHandle::spawn(operation, move || {
+        let _ = done_sender.send(());
+    });
+    done.recv().expect("copy worker finished");
+    let report = handle.try_finish().expect("report is ready after notify");
+    assert!(report.errors.is_empty(), "copy failed: {:?}", report.errors);
+}
+
+/// Open a tab on `dir` and block until its background load completes.
+pub fn loaded_tab(dir: &Path, ctx: &egui::Context) -> Tab {
+    let mut tab = Tab::new(dir.to_path_buf(), SortSpec::default(), true, ctx);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !tab.poll() {
+        assert!(Instant::now() < deadline, "fixture listing did not load");
+        std::thread::yield_now();
+    }
+    tab
+}

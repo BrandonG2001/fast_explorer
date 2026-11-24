@@ -1,0 +1,127 @@
+//! Performance budgets: hard limits that fail the build when Fast Explorer gets slow.
+//!
+//! Criterion benchmarks (`cargo bench`) measure precisely and detect small regressions
+//! against a saved baseline; these tests instead enforce absolute, user-facing limits.
+//! They are `#[ignore]`d because they only mean something in an optimized build:
+//!
+//! ```text
+//! cargo test --release --test performance -- --ignored
+//! ```
+//!
+//! Each budget leaves several times the headroom of the v0.1.0 measurements on a
+//! 14-core i5-13600K with NVMe SSD (shown beside each constant), so slower machines pass while
+//! a real regression fails.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use fast_explorer::ops::tree_totals;
+use fast_explorer::sort::{SortSpec, sort_entries};
+
+/// Timed runs per budget; the fastest is compared, which filters out OS noise.
+const RUNS: usize = 5;
+
+/// Opening a 20,000-file folder (measured 22 ms). Well under the ~100-200 ms at which
+/// navigation stops feeling instant.
+const OPEN_FOLDER_BUDGET: Duration = Duration::from_millis(150);
+/// Re-sorting 100,000 entries after a header click (measured 14 ms).
+const SORT_BUDGET: Duration = Duration::from_millis(100);
+/// One quick-filter keystroke over 20,000 entries (measured 0.4 ms): must fit in one
+/// 60 Hz frame so typing never stutters.
+const FILTER_BUDGET: Duration = Duration::from_millis(16);
+/// "Get sizes" over 100 folders holding 10,000 files (measured 26 ms).
+const FOLDER_SIZES_BUDGET: Duration = Duration::from_millis(250);
+/// Copying 1,000 small files (measured 0.46 s; antivirus scanning adds variance).
+const COPY_BUDGET: Duration = Duration::from_secs(3);
+
+/// Run `work` [`RUNS`] times and return the fastest duration.
+fn best_of(mut work: impl FnMut()) -> Duration {
+    (0..RUNS)
+        .map(|_| {
+            let start = Instant::now();
+            work();
+            start.elapsed()
+        })
+        .min()
+        .expect("RUNS is non-zero")
+}
+
+/// Fail with a readable message when `measured` exceeds `budget`.
+fn assert_within(what: &str, measured: Duration, budget: Duration) {
+    // `cfg!` is a compile-time constant; a runtime `if` keeps debug builds compiling
+    // while refusing to judge their (meaningless) timings.
+    if cfg!(debug_assertions) {
+        panic!(
+            "performance budgets need an optimized build:              cargo test --release --test performance -- --ignored"
+        );
+    }
+    assert!(
+        measured <= budget,
+        "{what} took {measured:?}, over its budget of {budget:?}"
+    );
+}
+
+#[test]
+#[ignore = "release-only performance budget"]
+fn opening_a_large_folder_is_instant() {
+    let dir = support::flat_dir();
+    let ctx = egui::Context::default();
+    let measured = best_of(|| drop(support::loaded_tab(dir.path(), &ctx)));
+    assert_within("opening a 20k-file folder", measured, OPEN_FOLDER_BUDGET);
+}
+
+#[test]
+#[ignore = "release-only performance budget"]
+fn sorting_a_huge_listing_is_fast() {
+    let dir = support::flat_dir();
+    let entries = support::big_listing(dir.path());
+    let mut batch = entries.clone();
+    let measured = best_of(|| {
+        // Restore the unsorted order before each run (not timed separately: a
+        // 100k-entry clone is a small fraction of the budget).
+        batch.clone_from(&entries);
+        sort_entries(&mut batch, SortSpec::default());
+    });
+    assert_within("sorting 100k entries by name", measured, SORT_BUDGET);
+}
+
+#[test]
+#[ignore = "release-only performance budget"]
+fn filter_keystroke_fits_in_a_frame() {
+    let dir = support::flat_dir();
+    let ctx = egui::Context::default();
+    let mut tab = support::loaded_tab(dir.path(), &ctx);
+    let measured = best_of(|| {
+        let filter = tab.filter_mut();
+        filter.clear();
+        filter.push_str("report 1");
+        tab.rebuild_view();
+    });
+    assert_within(
+        "one filter keystroke over 20k entries",
+        measured,
+        FILTER_BUDGET,
+    );
+}
+
+#[test]
+#[ignore = "release-only performance budget"]
+fn folder_sizes_are_quick() {
+    let tree = support::nested_tree();
+    let measured = best_of(|| {
+        std::hint::black_box(tree_totals(tree.path()));
+    });
+    assert_within("sizing a 10k-file tree", measured, FOLDER_SIZES_BUDGET);
+}
+
+#[test]
+#[ignore = "release-only performance budget"]
+fn copying_many_small_files_is_quick() {
+    let source = support::copy_source();
+    let measured = best_of(|| {
+        let destination = tempfile::tempdir().expect("create destination");
+        support::copy_all(source.path(), destination.path());
+    });
+    assert_within("copying 1k small files", measured, COPY_BUDGET);
+}

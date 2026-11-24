@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+  # Lets the release workflow run this whole pipeline before publishing.
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
+  check:
+    name: ${{ matrix.name }}
+    strategy:
+      # Finish every platform even if one fails, to see all breakages at once.
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86-64
+            os: windows-latest
+          - name: Linux x86-64
+            os: ubuntu-latest
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          components: clippy
+
+      # --all-targets also compiles the benchmarks, so they cannot silently rot.
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Unit, integration and doc tests
+        run: cargo test --locked
+
+      - name: Documentation
+        run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      # Hard time limits on user-facing operations; fails if the app gets slow.
+      - name: Performance budgets
+        run: cargo test --release --locked --test performance -- --ignored

@@ -1,0 +1,153 @@
+# Fast Explorer
+
+A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
+[Directory Opus](https://www.gpsoft.com.au/). It runs natively on Windows and Linux
+(x86-64 and ARM64) using [egui](https://github.com/emilk/egui) with GPU rendering.
+
+## Features
+
+- **Dual listers** side by side with a draggable splitter (or a single lister).
+- **Tabs** in each lister, with back/forward history per tab.
+- **Breadcrumb path bar**: click a segment to jump there, or click the empty space
+  after it (Ctrl+L) to type a path.
+- **Quick filter** (Ctrl+F) that narrows the listing as you type.
+- **Find-as-you-type**: type letters in a lister to jump to the first matching name.
+- **Sidebar** with favorites and a folder tree that expands to the current folder.
+- **Natural sorting** (`file2` before `file10`), folders first, by name/size/type/date.
+- **Background file operations** with progress bars and cancel buttons: copy, move,
+  delete to recycle bin/trash, permanent delete. Folder trees are copied in parallel.
+- **Conflict handling** for copy/move: keep both (`name (2).txt`), overwrite, or skip.
+- **Get sizes** (Ctrl+G) calculates folder sizes in parallel.
+- **Themes**: Dark (default), Light, Dark Blue and Gray.
+- **Zoom** with Ctrl+mouse wheel or Ctrl +/-.
+- Session (tabs, theme, zoom, favorites, layout) is restored on the next start.
+
+## Building
+
+Requires a recent stable Rust toolchain (edition 2024).
+
+```sh
+cargo build --release
+./target/release/fast_explorer      # fast_explorer.exe on Windows
+```
+
+On Linux, the usual desktop libraries for X11 or Wayland must be installed
+(e.g. `libxkbcommon`, `libwayland`, `libGL`).
+
+The Windows executable gets its icon embedded at build time from `assets/icon.ico`;
+the window icon on all platforms comes from `assets/icon.png`.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| Enter / double-click | Open folder or file |
+| Ctrl+Enter | Open folder in the other lister |
+| Backspace, Alt+Up | Parent folder |
+| Alt+Left / Alt+Right | Back / forward |
+| Tab | Switch lister |
+| Arrows, PgUp/PgDn, Home/End | Move cursor (Shift extends, Ctrl moves without selecting) |
+| Space / Insert | Toggle selection |
+| Ctrl+A / Ctrl+Shift+A | Select all / none |
+| F2 | Rename |
+| F5 / F6 | Copy / move to the other lister |
+| F7 | New folder |
+| Delete, F8 | Delete to recycle bin / trash |
+| Shift+Delete, Shift+F8 | Delete permanently |
+| Ctrl+G | Get folder sizes |
+| Ctrl+R | Refresh |
+| Ctrl+T / Ctrl+W / Ctrl+Tab | New / close / next tab |
+| Ctrl+U | Swap listers |
+| Ctrl+M | Show the same folder in the other lister |
+| Ctrl+L / Ctrl+F | Edit path / quick filter |
+| Ctrl+D | Add current folder to favorites |
+| Ctrl+Shift+C | Copy selected paths |
+| Ctrl+H | Show hidden files |
+| Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
+
+The in-app **Help** button lists the same table.
+
+## Project layout
+
+| File | Purpose |
+|---|---|
+| `src/main.rs` | Entry point, window setup and icon (thin wrapper over the library) |
+| `src/lib.rs` | Library root, so benchmarks and tests run the application's own code |
+| `src/app.rs` | Application state, command dispatch, toolbars, keyboard handling |
+| `src/lister.rs` | Drawing a lister: tabs, path bar, filter, file table, status |
+| `src/pane.rs` | Lister/tab state: history, async loading, filter, sort, selection |
+| `src/entry.rs` | Directory entries and parallel directory listing |
+| `src/ops.rs` | Copy/move/delete/rename/new folder and folder sizes |
+| `src/sidebar.rs` | Favorites and the lazy folder tree |
+| `src/command.rs` | Command enum and keyboard shortcut table |
+| `src/dialog.rs` | Modal dialogs |
+| `src/sort.rs` | Natural sort and column sorting |
+| `src/theme.rs` | Colour themes |
+| `src/settings.rs` | Persisted settings |
+| `src/format.rs` | Size, date and path formatting |
+| `src/error.rs` | Error types |
+| `benches/core.rs` | Criterion benchmarks |
+| `tests/performance.rs` | Performance budget tests |
+| `tests/support/` | Fixture generators shared by benchmarks and budgets |
+| `.github/` | CI, benchmark and release workflows (see below) |
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+## Performance
+
+Speed is checked in two complementary ways.
+
+**Benchmarks** (`benches/core.rs`, [criterion](https://github.com/bheisler/criterion.rs))
+measure precisely and detect regressions against a saved baseline:
+
+```sh
+cargo bench -- --save-baseline main   # record a baseline (e.g. on main)
+cargo bench -- --baseline main        # compare your branch against it
+```
+
+Criterion reports the change for each benchmark and flags significant regressions.
+HTML reports are written to `target/criterion/report/index.html`.
+
+**Budgets** (`tests/performance.rs`) are hard pass/fail limits on what users feel.
+They only run in an optimized build:
+
+```sh
+cargo test --release --test performance -- --ignored
+```
+
+| Scenario | v0.1.0 measured | Budget |
+|---|---|---|
+| Open a folder of 20,000 files (list, sort, show) | 21.6 ms | 150 ms |
+| Sort 100,000 entries | 13.7 ms | 100 ms |
+| One quick-filter keystroke over 20,000 entries | 0.37 ms | 16 ms (one 60 Hz frame) |
+| Folder sizes for 100 folders / 10,000 files | 26 ms | 250 ms |
+| Copy 1,000 small files | 462 ms | 3 s |
+
+Measured on Windows 11, Intel i5-13600K (14 cores / 20 threads), NVMe SSD, release build. Budgets leave
+headroom for slower CI machines. On Linux, `cargo bench` needs a C compiler
+(criterion builds a small helper).
+
+## Continuous integration
+
+GitHub Actions runs three workflows, all sharing one setup step
+(`.github/actions/setup`: toolchain, Linux GUI libraries, dependency cache).
+
+| Workflow | Runs on | What it does |
+|---|---|---|
+| `ci.yml` | Every push to `main`/`master` and every pull request | `cargo fmt --check`, then on Windows x86-64, Linux x86-64 and Linux ARM64: clippy (`-D warnings`, benchmarks included), all tests, docs (`-D warnings`) and the performance budgets |
+| `bench.yml` | Push to `main`/`master`, or run manually | Full criterion suite on Windows and Linux; HTML reports are kept 90 days as `criterion-*` artifacts |
+| `release.yml` | Pushing a `v*` tag | Checks the tag matches `Cargo.toml`, runs all of CI, builds the three platforms and publishes a GitHub release with `.zip` / `.tar.gz` packages |
+
+To release, bump `version` in `Cargo.toml`, move the CHANGELOG's Unreleased notes
+under the new version, commit, then:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```

@@ -1,0 +1,83 @@
+//! Error types shared by the file-system layer.
+
+use std::io;
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+/// Every failure the file-system layer can report.
+///
+/// `thiserror` generates the `Display` and `std::error::Error` impls from the
+/// `#[error(...)]` attributes, much like a Python exception's `__str__`.
+#[derive(Debug, Error)]
+pub enum FsError {
+    /// A low-level I/O call failed; `action` names what we were doing.
+    #[error("{action} failed for '{path}': {source}")]
+    Io {
+        /// Short description such as "read directory" or "copy".
+        action: &'static str,
+        /// The path the operation was acting on.
+        path: PathBuf,
+        /// The underlying OS error.
+        #[source]
+        source: io::Error,
+    },
+
+    /// The target of a rename or new folder already exists.
+    #[error("'{0}' already exists")]
+    AlreadyExists(PathBuf),
+
+    /// A file name was empty, `.`/`..`, or contained a path separator.
+    #[error("'{0}' is not a valid file name")]
+    InvalidName(String),
+
+    /// A folder was about to be copied or moved into itself.
+    #[error("cannot copy or move '{0}' into itself")]
+    IntoItself(PathBuf),
+
+    /// Moving items to the recycle bin / trash failed.
+    #[error("move to trash failed: {0}")]
+    Trash(#[from] trash::Error),
+}
+
+impl FsError {
+    /// Build a closure that wraps an `io::Error` with context.
+    ///
+    /// Intended for `map_err`, e.g. `fs::read_dir(p).map_err(FsError::io("read directory", p))`.
+    ///
+    /// # Arguments
+    ///
+    /// * `action` - What was being attempted.
+    /// * `path` - The path involved.
+    ///
+    /// # Returns
+    ///
+    /// A closure converting `io::Error` into `FsError::Io`.
+    pub fn io(action: &'static str, path: &std::path::Path) -> impl FnOnce(io::Error) -> Self {
+        // `to_path_buf` copies the borrowed path so the error can own it.
+        let path = path.to_path_buf();
+        move |source| Self::Io {
+            action,
+            path,
+            source,
+        }
+    }
+}
+
+/// Convenience alias: `Result<T>` means `Result<T, FsError>` in this crate.
+pub type FsResult<T> = Result<T, FsError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn io_helper_keeps_context_in_message() {
+        let path = PathBuf::from("some/dir");
+        let error = FsError::io("read directory", &path)(io::Error::other("boom"));
+        let message = error.to_string();
+        assert!(message.contains("read directory"));
+        assert!(message.contains("some/dir"));
+        assert!(message.contains("boom"));
+    }
+}

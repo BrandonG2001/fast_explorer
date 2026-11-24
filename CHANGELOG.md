@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- Criterion benchmark suite (`cargo bench`): directory listing, opening a folder,
+  sorting 100k entries by each column, natural compare, quick filter, folder sizes
+  and copying files. Baseline `v0.1.0` recorded.
+- Performance budget tests (`cargo test --release --test performance -- --ignored`)
+  that fail when user-facing operations exceed fixed time limits.
+- GitHub Actions pipeline: CI (formatting, clippy, tests, docs and performance budgets
+  on Windows x86-64, Linux x86-64 and Linux ARM64), benchmark reports, and tagged
+  releases with packaged binaries for all three platforms.
+
+### Changed
+
+- Split the crate into a library (`src/lib.rs`) and a thin binary so benchmarks and
+  integration tests exercise the application's own code.
+- Documentation examples for `format_size` and `natural_cmp` now run as doctests.
+
+## [0.1.0] - 2026-11-23
+
+### Added
+
+- Dual-pane lister layout with a resizable splitter and single-pane mode.
+- Tabs per lister with back/forward history.
+- Breadcrumb path bar with click-to-edit path entry.
+- Quick filter and find-as-you-type navigation.
+- Sidebar with favorites and a lazily loaded folder tree that follows the current folder.
+- Natural, folders-first sorting by name, size, type or modification date.
+- Background copy, move, trash and permanent delete with progress and cancellation.
+- Conflict policies for copy/move: keep both, overwrite, or skip.
+- Rename and new-folder dialogs; parallel folder size calculation.
+- Dark, Light, Dark Blue and Gray themes; Ctrl+scroll zoom.
+- Session persistence (tabs, theme, zoom, favorites, layout).
+- Embedded application icon for the Windows executable and window icon on all platforms.

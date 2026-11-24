@@ -1,0 +1,697 @@
+//! The application: owns all state and wires the UI pieces together.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use egui::{Event, Key, Ui};
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+
+use crate::command::{Command, consume_shortcut};
+use crate::dialog::{Dialog, DialogOutcome};
+use crate::lister::{ListerOutput, ListerStyle, show_lister};
+use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind};
+use crate::pane::{Pane, SelectMode, Tab};
+use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings};
+use crate::sidebar::{Sidebar, SidebarAction};
+use crate::theme::Theme;
+
+/// Rows moved by Page Up / Page Down.
+const PAGE_ROWS: isize = 20;
+/// Pause after which find-as-you-type starts a new search.
+const TYPE_AHEAD_RESET_SECS: f64 = 1.0;
+/// Narrowest a lister may be made by dragging the splitter, in points.
+const MIN_LISTER_WIDTH: f32 = 260.0;
+/// Repaint interval while background operations report progress.
+const PROGRESS_REPAINT: Duration = Duration::from_millis(100);
+
+/// A message shown in the function bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Status {
+    text: String,
+    is_error: bool,
+}
+
+/// Find-as-you-type buffer.
+#[derive(Debug, Default)]
+struct TypeAhead {
+    buffer: String,
+    last_input: f64,
+}
+
+/// The whole file explorer.
+pub struct ExplorerApp {
+    settings: Settings,
+    panes: [Pane; 2],
+    sidebar: Sidebar,
+    dialog: Option<Dialog>,
+    operations: Vec<OpHandle>,
+    size_sender: Sender<(PathBuf, u64)>,
+    size_receiver: Receiver<(PathBuf, u64)>,
+    status: Option<Status>,
+    type_ahead: TypeAhead,
+}
+
+impl ExplorerApp {
+    /// Build the app, restoring the previous session if one was saved.
+    ///
+    /// # Arguments
+    ///
+    /// * `creation` - eframe's start-up context (egui context + persistent storage).
+    pub fn new(creation: &eframe::CreationContext<'_>) -> Self {
+        let settings: Settings = creation
+            .storage
+            .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
+            .unwrap_or_default();
+        let ctx = &creation.egui_ctx;
+        settings.theme.apply(ctx);
+        ctx.set_zoom_factor(settings.zoom.clamp(MIN_ZOOM, MAX_ZOOM));
+        // `[0, 1].map(..)` builds a fixed-size array `[Pane; 2]` without a Vec.
+        let panes = [0, 1].map(|index| {
+            Pane::new(
+                &settings.tabs[index],
+                settings.active_tabs[index],
+                settings.show_hidden,
+                ctx,
+            )
+        });
+        let (size_sender, size_receiver) = mpsc::channel();
+        Self {
+            sidebar: Sidebar::new(ctx),
+            panes,
+            settings,
+            dialog: None,
+            operations: Vec::new(),
+            size_sender,
+            size_receiver,
+            status: None,
+            type_ahead: TypeAhead::default(),
+        }
+    }
+
+    /// Every tab in both listers.
+    fn all_tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.panes.iter_mut().flat_map(Pane::tabs_mut)
+    }
+
+    fn active_index(&self) -> usize {
+        self.settings.active_pane.min(1)
+    }
+
+    fn active_pane(&mut self) -> &mut Pane {
+        &mut self.panes[self.active_index()]
+    }
+
+    fn active_tab(&self) -> &Tab {
+        self.panes[self.active_index()].tab()
+    }
+
+    fn active_tab_mut(&mut self) -> &mut Tab {
+        self.active_pane().tab_mut()
+    }
+
+    fn other_tab_mut(&mut self) -> &mut Tab {
+        self.panes[1 - self.active_index()].tab_mut()
+    }
+
+    fn set_status(&mut self, text: impl Into<String>, is_error: bool) {
+        self.status = Some(Status {
+            text: text.into(),
+            is_error,
+        });
+    }
+
+    /// Items an operation should act on: the selection, or else the cursor item.
+    fn targets(&self) -> Vec<PathBuf> {
+        let tab = self.active_tab();
+        let selected = tab.selected_paths();
+        if !selected.is_empty() {
+            return selected;
+        }
+        tab.cursor_entry()
+            .map(|entry| tab.path().join(entry.os_name()))
+            .into_iter()
+            .collect()
+    }
+
+    /// Run one command.
+    fn execute(&mut self, command: Command, ctx: &egui::Context) {
+        let active = self.active_index();
+        let show_hidden = self.settings.show_hidden;
+        match command {
+            Command::Open => self.open_cursor(ctx),
+            Command::OpenInOtherPane => {
+                let tab = self.active_tab();
+                if let Some(entry) = tab.cursor_entry().filter(|entry| entry.is_dir()) {
+                    let path = tab.path().join(entry.os_name());
+                    self.other_tab_mut().navigate(path, ctx);
+                }
+            }
+            Command::GoUp => self.active_tab_mut().go_up(ctx),
+            Command::Back => self.active_tab_mut().go_back(ctx),
+            Command::Forward => self.active_tab_mut().go_forward(ctx),
+            Command::Refresh => self.refresh_all(ctx),
+            Command::Copy => self.begin_transfer(TransferKind::Copy),
+            Command::Move => self.begin_transfer(TransferKind::Move),
+            Command::Rename => {
+                let tab = self.active_tab();
+                if let Some(entry) = tab.cursor_entry() {
+                    self.dialog = Some(Dialog::Rename {
+                        dir: tab.path().to_path_buf(),
+                        original: entry.os_name().to_os_string(),
+                        name: entry.name().to_owned(),
+                    });
+                }
+            }
+            Command::NewFolder => {
+                self.dialog = Some(Dialog::NewFolder {
+                    dir: self.active_tab().path().to_path_buf(),
+                    name: "New folder".to_owned(),
+                });
+            }
+            Command::Trash | Command::Delete => {
+                let sources = self.targets();
+                if !sources.is_empty() {
+                    self.dialog = Some(Dialog::Delete {
+                        sources,
+                        permanent: command == Command::Delete,
+                    });
+                }
+            }
+            Command::CalcSizes => self.calc_sizes(ctx),
+            Command::SelectAll => self.active_tab_mut().select_all(true),
+            Command::DeselectAll => self.active_tab_mut().select_all(false),
+            Command::ToggleSelection => {
+                let tab = self.active_tab_mut();
+                if let Some(cursor) = tab.cursor() {
+                    tab.select(cursor, SelectMode::Toggle);
+                    tab.move_cursor(1, SelectMode::CursorOnly);
+                }
+            }
+            Command::SwapPanes => self.panes.swap(0, 1),
+            Command::MirrorPane => {
+                let path = self.active_tab().path().to_path_buf();
+                self.other_tab_mut().navigate(path, ctx);
+            }
+            Command::NewTab => {
+                let path = self.active_tab().path().to_path_buf();
+                self.active_pane().open_tab(path, show_hidden, ctx);
+            }
+            Command::CloseTab => {
+                let pane = self.active_pane();
+                pane.close_tab(pane.active_index());
+            }
+            Command::NextTab => self.active_pane().next_tab(),
+            Command::SwitchPane => {
+                if self.settings.dual_pane {
+                    self.settings.active_pane = 1 - active;
+                }
+            }
+            Command::ToggleHidden => {
+                self.settings.show_hidden = !show_hidden;
+                for tab in self.all_tabs_mut() {
+                    tab.set_show_hidden(!show_hidden);
+                }
+            }
+            Command::ToggleDualPane => self.settings.dual_pane = !self.settings.dual_pane,
+            Command::ToggleSidebar => self.settings.show_sidebar = !self.settings.show_sidebar,
+            Command::FocusPath => {
+                let text = self.active_tab().path().display().to_string();
+                self.active_pane().path_edit = Some(text);
+            }
+            Command::FocusFilter => self.active_pane().focus_filter = true,
+            Command::AddFavorite => {
+                let path = self.active_tab().path().to_path_buf();
+                if !self.settings.favorites.contains(&path) {
+                    self.settings.favorites.push(path);
+                }
+            }
+            Command::CopyPath => {
+                let paths: Vec<String> = self
+                    .targets()
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect();
+                ctx.copy_text(paths.join("\n"));
+            }
+        }
+    }
+
+    /// Enter the cursor folder, or open the cursor file with its default application.
+    fn open_cursor(&mut self, ctx: &egui::Context) {
+        let tab = self.active_tab();
+        let Some(entry) = tab.cursor_entry() else {
+            return;
+        };
+        let path = tab.path().join(entry.os_name());
+        if entry.is_dir() {
+            self.active_tab_mut().navigate(path, ctx);
+        } else if let Err(error) = open::that_detached(&path) {
+            self.set_status(format!("Cannot open {}: {error}", path.display()), true);
+        }
+    }
+
+    fn begin_transfer(&mut self, kind: TransferKind) {
+        let sources = self.targets();
+        if sources.is_empty() {
+            return;
+        }
+        let destination = self.panes[1 - self.active_index()].tab().path();
+        self.dialog = Some(Dialog::Transfer {
+            kind,
+            sources,
+            destination: destination.display().to_string(),
+            policy: self.settings.conflict_policy,
+        });
+    }
+
+    /// Measure the selected folders (or every visible folder) in the background.
+    fn calc_sizes(&mut self, ctx: &egui::Context) {
+        let tab = self.active_tab();
+        let folders = |only_selected: bool| -> Vec<PathBuf> {
+            tab.visible()
+                .iter()
+                .map(|&index| &tab.entries()[index])
+                .filter(|entry| entry.is_dir() && (!only_selected || entry.is_selected()))
+                .map(|entry| tab.path().join(entry.os_name()))
+                .collect()
+        };
+        let mut paths = folders(true);
+        if paths.is_empty() {
+            paths = folders(false);
+        }
+        let sender = self.size_sender.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            paths.par_iter().for_each(|path| {
+                // The receiver lives as long as the app, so a failed send means shutdown.
+                let _ = sender.send((path.clone(), ops::tree_totals(path).bytes));
+                ctx.request_repaint();
+            });
+        });
+    }
+
+    fn refresh_all(&mut self, ctx: &egui::Context) {
+        for tab in self.all_tabs_mut() {
+            tab.refresh(ctx);
+        }
+        self.sidebar.invalidate();
+    }
+
+    /// Collect finished loads, operations and size calculations.
+    fn poll_background(&mut self, ctx: &egui::Context) {
+        for tab in self.all_tabs_mut() {
+            tab.poll();
+        }
+        // Drain every size result that arrived since the last frame, then apply them
+        // to each tab in a single pass (instead of one listing scan per result).
+        let sizes: Vec<(PathBuf, u64)> = self.size_receiver.try_iter().collect();
+        if !sizes.is_empty() {
+            for tab in self.all_tabs_mut() {
+                let for_tab: HashMap<&OsStr, u64> = sizes
+                    .iter()
+                    .filter(|(path, _)| path.parent() == Some(tab.path()))
+                    .filter_map(|(path, bytes)| Some((path.file_name()?, *bytes)))
+                    .collect();
+                if !for_tab.is_empty() {
+                    tab.apply_sizes(&for_tab);
+                }
+            }
+        }
+        let mut finished: Vec<OpReport> = Vec::new();
+        self.operations.retain(|handle| match handle.try_finish() {
+            Some(report) => {
+                finished.push(report);
+                false
+            }
+            None => true,
+        });
+        if finished.is_empty() {
+            return;
+        }
+        for report in finished {
+            self.report_operation(report);
+        }
+        self.refresh_all(ctx);
+    }
+
+    fn report_operation(&mut self, report: OpReport) {
+        let OpReport {
+            label,
+            errors,
+            cancelled,
+        } = report;
+        match (errors.first(), cancelled) {
+            (_, true) => self.set_status(format!("{label}: cancelled"), true),
+            (Some(first), false) => self.set_status(
+                format!("{label}: {} error(s), first: {first}", errors.len()),
+                true,
+            ),
+            (None, false) => self.set_status(format!("{label}: done"), false),
+        }
+    }
+
+    /// Apply Ctrl+scroll (and pinch) zoom, and remember the zoom level.
+    fn handle_zoom(&mut self, ctx: &egui::Context) {
+        let delta = ctx.input(|input| input.zoom_delta());
+        if delta != 1.0 {
+            let zoom = (ctx.zoom_factor() * delta).clamp(MIN_ZOOM, MAX_ZOOM);
+            ctx.set_zoom_factor(zoom);
+        }
+        self.settings.zoom = ctx.zoom_factor();
+    }
+
+    /// Shortcuts, cursor movement and find-as-you-type for the active lister.
+    fn handle_keyboard(&mut self, ctx: &egui::Context) {
+        if let Some(command) = consume_shortcut(ctx) {
+            return self.execute(command, ctx);
+        }
+        let (movement, modifiers, typed, time) = ctx.input(|input| {
+            let movement = [
+                (Key::ArrowUp, -1),
+                (Key::ArrowDown, 1),
+                (Key::PageUp, -PAGE_ROWS),
+                (Key::PageDown, PAGE_ROWS),
+                (Key::Home, isize::MIN),
+                (Key::End, isize::MAX),
+            ]
+            .into_iter()
+            .find(|&(key, _)| input.key_pressed(key))
+            .map(|(_, delta)| delta);
+            let typed: String = input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            (movement, input.modifiers, typed, input.time)
+        });
+        if let Some(delta) = movement {
+            let mode = if modifiers.shift {
+                SelectMode::Range
+            } else if modifiers.command {
+                SelectMode::CursorOnly
+            } else {
+                SelectMode::Replace
+            };
+            self.active_tab_mut().move_cursor(delta, mode);
+        }
+        self.type_ahead(&typed, time);
+    }
+
+    /// Jump to the first entry starting with what the user has been typing.
+    fn type_ahead(&mut self, typed: &str, time: f64) {
+        if typed.is_empty() {
+            return;
+        }
+        if time - self.type_ahead.last_input > TYPE_AHEAD_RESET_SECS {
+            self.type_ahead.buffer.clear();
+        }
+        self.type_ahead.last_input = time;
+        // A leading space is the selection-toggle key, not part of a name.
+        if self.type_ahead.buffer.is_empty() && typed.trim().is_empty() {
+            return;
+        }
+        self.type_ahead.buffer.push_str(&typed.to_lowercase());
+        let prefix = self.type_ahead.buffer.clone();
+        self.active_tab_mut().jump_to_prefix(&prefix);
+    }
+
+    /// Top toolbar: view toggles, theme, zoom and help.
+    fn toolbar(&mut self, ui: &mut Ui) -> Option<Command> {
+        let mut command = None;
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let toggles = [
+                    (Command::ToggleDualPane, self.settings.dual_pane),
+                    (Command::ToggleSidebar, self.settings.show_sidebar),
+                    (Command::ToggleHidden, self.settings.show_hidden),
+                ];
+                for (toggle, on) in toggles {
+                    if command_button(ui, toggle, Some(on)) {
+                        command = Some(toggle);
+                    }
+                }
+                ui.separator();
+                for action in [Command::Refresh, Command::SwapPanes, Command::AddFavorite] {
+                    if command_button(ui, action, None) {
+                        command = Some(action);
+                    }
+                }
+                ui.separator();
+                let mut theme = self.settings.theme;
+                egui::ComboBox::from_id_salt("theme")
+                    .selected_text(theme.label())
+                    .show_ui(ui, |ui| {
+                        for option in Theme::ALL {
+                            ui.selectable_value(&mut theme, option, option.label());
+                        }
+                    });
+                if theme != self.settings.theme {
+                    self.settings.theme = theme;
+                    theme.apply(ui.ctx());
+                }
+                let zoom_text = format!("Zoom {:.0}%", self.settings.zoom * 100.0);
+                if ui
+                    .button(zoom_text)
+                    .on_hover_text("Ctrl+scroll to zoom; click to reset")
+                    .clicked()
+                {
+                    ui.ctx().set_zoom_factor(1.0);
+                }
+                if ui.button("Help").clicked() {
+                    self.dialog = Some(Dialog::Help);
+                }
+            });
+        });
+        command
+    }
+
+    /// Bottom function bar (Opus / commander style), progress and status.
+    fn function_bar(&mut self, ui: &mut Ui) -> Option<Command> {
+        let mut command = None;
+        egui::Panel::bottom("function_bar").show(ui, |ui| {
+            for handle in &self.operations {
+                ui.horizontal(|ui| {
+                    if ui.small_button("Cancel").clicked() {
+                        handle.cancel();
+                    }
+                    ui.add(
+                        egui::ProgressBar::new(handle.fraction())
+                            .text(handle.label())
+                            .show_percentage(),
+                    );
+                });
+            }
+            ui.horizontal(|ui| {
+                for action in [
+                    Command::Rename,
+                    Command::Copy,
+                    Command::Move,
+                    Command::NewFolder,
+                    Command::Trash,
+                    Command::CalcSizes,
+                ] {
+                    if command_button(ui, action, None) {
+                        command = Some(action);
+                    }
+                }
+                if let Some(status) = &self.status {
+                    ui.separator();
+                    if status.is_error {
+                        ui.colored_label(ui.visuals().error_fg_color, &status.text);
+                    } else {
+                        ui.label(&status.text);
+                    }
+                }
+            });
+        });
+        command
+    }
+
+    /// Draw one or two listers and return their outputs (index, output).
+    fn listers(&mut self, ui: &mut Ui) -> Vec<(usize, ListerOutput)> {
+        let active = self.active_index();
+        let folder_color = self.settings.theme.folder_color();
+        let style = |index: usize| ListerStyle {
+            is_active: index == active,
+            folder_color,
+        };
+        if !self.settings.dual_pane {
+            let output = show_lister(ui, &mut self.panes[active], active, style(active));
+            return vec![(active, output)];
+        }
+        let [left, right] = &mut self.panes;
+        let mut outputs = Vec::with_capacity(2);
+        let width = ui.available_width();
+        // Clamp the splitter so neither lister is squeezed off-screen (e.g. after zooming).
+        let max_left = (width - MIN_LISTER_WIDTH).max(MIN_LISTER_WIDTH);
+        egui::Panel::left("left_lister")
+            .resizable(true)
+            .default_size(width / 2.0)
+            .size_range(MIN_LISTER_WIDTH..=max_left)
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                outputs.push((0, show_lister(ui, left, 0, style(0))))
+            });
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            outputs.push((1, show_lister(ui, right, 1, style(1))))
+        });
+        outputs
+    }
+
+    /// Show the open dialog, and act on it when confirmed.
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
+        match dialog.show(ctx) {
+            DialogOutcome::Pending => {}
+            DialogOutcome::Cancelled => self.dialog = None,
+            DialogOutcome::Confirmed => {
+                if let Some(dialog) = self.dialog.take() {
+                    self.apply_dialog(dialog, ctx);
+                }
+            }
+        }
+    }
+
+    fn apply_dialog(&mut self, dialog: Dialog, ctx: &egui::Context) {
+        let notify_ctx = ctx.clone();
+        let notify = move || notify_ctx.request_repaint();
+        match dialog {
+            Dialog::Transfer {
+                kind,
+                sources,
+                destination,
+                policy,
+            } => {
+                let destination = PathBuf::from(destination.trim());
+                if !destination.is_dir() {
+                    return self
+                        .set_status(format!("Not a folder: {}", destination.display()), true);
+                }
+                self.settings.conflict_policy = policy;
+                let operation = Operation::Transfer {
+                    kind,
+                    sources,
+                    destination,
+                    policy,
+                };
+                self.operations.push(OpHandle::spawn(operation, notify));
+            }
+            Dialog::Delete { sources, permanent } => {
+                let operation = Operation::Delete { sources, permanent };
+                self.operations.push(OpHandle::spawn(operation, notify));
+            }
+            Dialog::Rename {
+                dir,
+                original,
+                name,
+            } => match ops::rename_item(&dir, &original, &name) {
+                Ok(_) => self.active_tab_mut().refresh_and_focus(name.trim(), ctx),
+                Err(error) => self.set_status(error.to_string(), true),
+            },
+            Dialog::NewFolder { dir, name } => match ops::create_folder(&dir, &name) {
+                Ok(_) => self.active_tab_mut().refresh_and_focus(name.trim(), ctx),
+                Err(error) => self.set_status(error.to_string(), true),
+            },
+            Dialog::Help => {}
+        }
+    }
+}
+
+/// A button labelled with a command and its shortcut; `Some(on)` draws a toggle.
+///
+/// # Returns
+///
+/// `true` if clicked.
+fn command_button(ui: &mut Ui, command: Command, toggled: Option<bool>) -> bool {
+    let shortcut = command.shortcut().map(|s| ui.ctx().format_shortcut(&s));
+    let text = match &shortcut {
+        Some(keys) if toggled.is_none() => format!("{keys} {}", command.label()),
+        _ => command.label().to_owned(),
+    };
+    let button = match toggled {
+        Some(on) => egui::Button::selectable(on, text),
+        None => egui::Button::new(text),
+    };
+    let response = ui.add(button);
+    let response = match shortcut {
+        Some(keys) => response.on_hover_text(keys),
+        None => response,
+    };
+    response.clicked()
+}
+
+impl eframe::App for ExplorerApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll_background(&ctx);
+        self.handle_zoom(&ctx);
+        // Listers own the keyboard unless a text box (filter, path, dialog) is being edited.
+        if self.dialog.is_none() && !ctx.text_edit_focused() {
+            // egui moves focus between buttons on Tab/arrows before this code runs;
+            // drop that focus so those keys drive the listers instead.
+            ctx.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
+            self.handle_keyboard(&ctx);
+        }
+
+        let mut commands: Vec<Command> = Vec::new();
+        commands.extend(self.toolbar(ui));
+        commands.extend(self.function_bar(ui));
+        if self.settings.show_sidebar {
+            let current = self.active_tab().path().to_path_buf();
+            let action = egui::Panel::left("sidebar")
+                .resizable(true)
+                .default_size(220.0)
+                .show(ui, |ui| {
+                    self.sidebar.show(ui, &self.settings.favorites, &current)
+                })
+                .inner;
+            match action {
+                Some(SidebarAction::Navigate(path)) => self.active_tab_mut().navigate(path, &ctx),
+                Some(SidebarAction::RemoveFavorite(index)) => {
+                    self.settings.favorites.remove(index);
+                }
+                None => {}
+            }
+        }
+        let outputs = egui::CentralPanel::default()
+            .show(ui, |ui| self.listers(ui))
+            .inner;
+        for (index, output) in outputs {
+            if output.activated {
+                self.settings.active_pane = index;
+            }
+            if let Some(error) = output.error {
+                self.set_status(error, true);
+            }
+            commands.extend(output.command);
+        }
+        for command in commands {
+            self.execute(command, &ctx);
+        }
+
+        self.show_dialog(&ctx);
+        if !self.operations.is_empty() {
+            ctx.request_repaint_after(PROGRESS_REPAINT);
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // `each_ref` turns `&[Pane; 2]` into `[&Pane; 2]` so `map` can borrow each pane.
+        self.settings.tabs = self.panes.each_ref().map(Pane::tab_paths);
+        self.settings.active_tabs = self.panes.each_ref().map(Pane::active_index);
+        eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+}
