@@ -11,7 +11,7 @@ All notable changes to this project are documented here. The format follows
 - Criterion benchmark suite (`cargo bench`): directory listing, opening a folder,
   sorting 100k entries by each column, natural compare, quick filter, folder sizes
   and copying files. Baseline `v0.1.0` recorded.
-- Performance budget tests (`cargo test --release --test performance -- --ignored`)
+- Performance budget tests (`cargo test --release --test performance -- --ignored --test-threads=1 --nocapture`)
   that fail when user-facing operations exceed fixed time limits.
 - GitHub Actions pipeline: CI (formatting, clippy, tests, docs and performance budgets
   on Windows x86-64, Linux x86-64 and Linux ARM64), benchmark reports, and tagged

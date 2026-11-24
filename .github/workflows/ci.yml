@@ -63,4 +63,4 @@ jobs:
 
       # Hard time limits on user-facing operations; fails if the app gets slow.
       - name: Performance budgets
-        run: cargo test --release --locked --test performance -- --ignored
+        run: cargo test --release --locked --test performance -- --ignored --test-threads=1 --nocapture

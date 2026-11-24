@@ -118,7 +118,7 @@ HTML reports are written to `target/criterion/report/index.html`.
 They only run in an optimized build:
 
 ```sh
-cargo test --release --test performance -- --ignored
+cargo test --release --test performance -- --ignored --test-threads=1 --nocapture
 ```
 
 | Scenario | v0.1.0 measured | Budget |

@@ -2,10 +2,12 @@
 //!
 //! Criterion benchmarks (`cargo bench`) measure precisely and detect small regressions
 //! against a saved baseline; these tests instead enforce absolute, user-facing limits.
-//! They are `#[ignore]`d because they only mean something in an optimized build:
+//! They are `#[ignore]`d because they only mean something in an optimized build, and
+//! must run one at a time (`--test-threads=1`): run concurrently, each test's parallel
+//! work would slow the others down and the timings would measure contention.
 //!
 //! ```text
-//! cargo test --release --test performance -- --ignored
+//! cargo test --release --test performance -- --ignored --test-threads=1 --nocapture
 //! ```
 //!
 //! Each budget leaves several times the headroom of the v0.1.0 measurements on a
@@ -18,6 +20,10 @@ use std::time::{Duration, Instant};
 
 use fast_explorer::ops::tree_totals;
 use fast_explorer::sort::{SortSpec, sort_entries};
+
+/// How to run these tests; shown when they are run the wrong way.
+const RUN_COMMAND: &str =
+    "cargo test --release --test performance -- --ignored --test-threads=1 --nocapture";
 
 /// Timed runs per budget; the fastest is compared, which filters out OS noise.
 const RUNS: usize = 5;
@@ -52,10 +58,10 @@ fn assert_within(what: &str, measured: Duration, budget: Duration) {
     // `cfg!` is a compile-time constant; a runtime `if` keeps debug builds compiling
     // while refusing to judge their (meaningless) timings.
     if cfg!(debug_assertions) {
-        panic!(
-            "performance budgets need an optimized build:              cargo test --release --test performance -- --ignored"
-        );
+        panic!("performance budgets need an optimized build: {RUN_COMMAND}");
     }
+    // Printed (visible with `--nocapture`) so CI logs record every platform's timings.
+    eprintln!("{what}: {measured:?} (budget {budget:?})");
     assert!(
         measured <= budget,
         "{what} took {measured:?}, over its budget of {budget:?}"
