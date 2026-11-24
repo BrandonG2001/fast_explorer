@@ -12,9 +12,17 @@ All notable changes to this project are documented here. The format follows
   to; links to folders no longer fail mid-copy. On Windows without Developer Mode,
   a clear error explains why the link could not be created.
 - Deleting a link to a folder on Windows removes only the link.
+- A move that skips any file while merging into an existing folder now keeps the
+  source folder, instead of deleting it with the skipped files inside.
 
 ### Added
 
+- Per-conflict prompt for copy and move: overwrite (or merge folders), skip or keep
+  both, with "apply to all remaining conflicts". "Ask for each" is the new default
+  policy; a policy saved by an earlier version is kept.
+- Undo (Ctrl+Z, also a toolbar button) for moves and renames, remembering the last
+  50. Undo never overwrites an item that has since taken the original's place.
+- Progress bars show files processed, e.g. "Copying 3 item(s): 120 of 1000".
 - Tests confirming paths longer than 260 characters work for listing, copy, folder
   sizes and delete on Windows.
 

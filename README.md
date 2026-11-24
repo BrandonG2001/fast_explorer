@@ -16,7 +16,9 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
 - **Natural sorting** (`file2` before `file10`), folders first, by name/size/type/date.
 - **Background file operations** with progress bars and cancel buttons: copy, move,
   delete to recycle bin/trash, permanent delete. Folder trees are copied in parallel.
-- **Conflict handling** for copy/move: keep both (`name (2).txt`), overwrite, or skip.
+- **Conflict handling** for copy/move: ask for each conflict (with "apply to all"),
+  keep both (`name (2).txt`), overwrite / merge, or skip.
+- **Undo** (Ctrl+Z) for moves and renames.
 - **Get sizes** (Ctrl+G) calculates folder sizes in parallel.
 - **Themes**: Dark (default), Light, Dark Blue and Gray.
 - **Zoom** with Ctrl+mouse wheel or Ctrl +/-.
@@ -62,6 +64,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+L / Ctrl+F | Edit path / quick filter |
 | Ctrl+D | Add current folder to favorites |
 | Ctrl+Shift+C | Copy selected paths |
+| Ctrl+Z | Undo the last move or rename |
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
 
