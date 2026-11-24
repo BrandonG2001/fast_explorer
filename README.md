@@ -121,12 +121,12 @@ They only run in an optimized build:
 cargo test --release --test performance -- --ignored --test-threads=1 --nocapture
 ```
 
-| Scenario | v0.1.0 measured | Budget |
+| Scenario | Measured | Budget |
 |---|---|---|
 | Open a folder of 20,000 files (list, sort, show) | 21.6 ms | 150 ms |
-| Sort 100,000 entries | 13.7 ms | 100 ms |
+| Sort 100,000 entries | 13.7 ms | 150 ms |
 | One quick-filter keystroke over 20,000 entries | 0.37 ms | 16 ms (one 60 Hz frame) |
-| Folder sizes for 100 folders / 10,000 files | 26 ms | 250 ms |
+| Folder sizes for 100 folders / 10,000 files | 1.06 ms (26 ms in v0.1.0) | 250 ms |
 | Copy 1,000 small files | 462 ms | 3 s |
 
 Measured on Windows 11, Intel i5-13600K (14 cores / 20 threads), NVMe SSD, release build. Budgets leave

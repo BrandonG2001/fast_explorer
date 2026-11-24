@@ -31,12 +31,13 @@ const RUNS: usize = 5;
 /// Opening a 20,000-file folder (measured 22 ms). Well under the ~100-200 ms at which
 /// navigation stops feeling instant.
 const OPEN_FOLDER_BUDGET: Duration = Duration::from_millis(150);
-/// Re-sorting 100,000 entries after a header click (measured 14 ms).
-const SORT_BUDGET: Duration = Duration::from_millis(100);
+/// Re-sorting 100,000 entries after a header click (measured 14 ms; 103 ms on a
+/// 4-vCPU GitHub Windows runner). Matches the open-folder budget: still feels instant.
+const SORT_BUDGET: Duration = Duration::from_millis(150);
 /// One quick-filter keystroke over 20,000 entries (measured 0.4 ms): must fit in one
 /// 60 Hz frame so typing never stutters.
 const FILTER_BUDGET: Duration = Duration::from_millis(16);
-/// "Get sizes" over 100 folders holding 10,000 files (measured 26 ms).
+/// "Get sizes" over 100 folders holding 10,000 files (measured 1 ms; 26 ms in v0.1.0).
 const FOLDER_SIZES_BUDGET: Duration = Duration::from_millis(250);
 /// Copying 1,000 small files (measured 0.46 s; antivirus scanning adds variance).
 const COPY_BUDGET: Duration = Duration::from_secs(3);
