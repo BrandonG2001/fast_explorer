@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 - Deleting a link to a folder on Windows removes only the link.
 - A move that skips any file while merging into an existing folder now keeps the
   source folder, instead of deleting it with the skipped files inside.
+- Tabs restored from the last session whose folder no longer exists open the nearest
+  existing parent folder instead of an error.
 
 ### Added
 
