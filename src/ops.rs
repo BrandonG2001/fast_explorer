@@ -406,6 +406,12 @@ fn copy_tree(source: &Path, target: &Path, shared: &Shared) {
         Ok(metadata) => metadata,
         Err(error) => return shared.push_error(FsError::io("read", source)(error)),
     };
+    if metadata.is_symlink() {
+        if let Err(error) = copy_symlink(source, target) {
+            shared.push_error(error);
+        }
+        return;
+    }
     if !metadata.is_dir() {
         // `fs::copy` uses the fastest OS primitive (CopyFileEx / copy_file_range).
         match fs::copy(source, target) {
@@ -423,6 +429,63 @@ fn copy_tree(source: &Path, target: &Path, shared: &Shared) {
         }),
         Err(error) => shared.push_error(error),
     }
+}
+
+/// Recreate the symbolic link `source` at `target`, pointing at the same place.
+///
+/// Links are copied as links (like `cp -P`), never followed, so a link to a folder
+/// cannot pull a whole other tree into the copy or loop forever. An existing
+/// non-folder `target` is replaced, matching how `fs::copy` overwrites files.
+fn copy_symlink(source: &Path, target: &Path) -> FsResult<()> {
+    let link_target = fs::read_link(source).map_err(FsError::io("read link", source))?;
+    if fs::symlink_metadata(target).is_ok_and(|metadata| !metadata.is_dir()) {
+        remove_item(target).map_err(FsError::io("replace", target))?;
+    }
+    create_symlink(source, &link_target, target).map_err(|error| {
+        if is_privilege_error(&error) {
+            FsError::SymlinkPrivilege(target.to_path_buf())
+        } else {
+            FsError::io("create link", target)(error)
+        }
+    })
+}
+
+/// Create a symlink at `link` pointing to `link_target` (Unix: one kind of link).
+#[cfg(unix)]
+fn create_symlink(_source: &Path, link_target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(link_target, link)
+}
+
+/// Create a symlink at `link` pointing to `link_target`. Windows has separate file
+/// and folder links, so mirror the kind of the `source` link being copied.
+#[cfg(windows)]
+fn create_symlink(source: &Path, link_target: &Path, link: &Path) -> io::Result<()> {
+    if is_folder_link(&fs::symlink_metadata(source)?.file_type()) {
+        std::os::windows::fs::symlink_dir(link_target, link)
+    } else {
+        std::os::windows::fs::symlink_file(link_target, link)
+    }
+}
+
+/// Whether an error means Windows refused to create a link for lack of privilege.
+fn is_privilege_error(error: &io::Error) -> bool {
+    /// `ERROR_PRIVILEGE_NOT_HELD`: links need Developer Mode or admin rights.
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    cfg!(windows) && error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD)
+}
+
+/// Whether `file_type` is a Windows folder link (removed with `remove_dir`).
+#[cfg(windows)]
+fn is_folder_link(file_type: &fs::FileType) -> bool {
+    // Trait import: adds `is_symlink_dir` to `FileType` on Windows.
+    use std::os::windows::fs::FileTypeExt;
+    file_type.is_symlink_dir()
+}
+
+/// Unix has a single kind of link, always removed with `remove_file`.
+#[cfg(unix)]
+fn is_folder_link(_file_type: &fs::FileType) -> bool {
+    false
 }
 
 /// Move `source` to `target`: an instant rename when possible, otherwise copy + delete
@@ -445,10 +508,15 @@ fn move_item(source: &Path, target: &Path, totals: TreeTotals, shared: &Shared) 
     }
 }
 
-/// Delete a file or a whole folder tree permanently.
+/// Delete a file, a link, or a whole folder tree permanently.
+///
+/// Links are removed themselves; what they point to is never touched.
 fn remove_item(path: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() {
+    let file_type = fs::symlink_metadata(path)?.file_type();
+    if file_type.is_dir() {
         fs::remove_dir_all(path)
+    } else if is_folder_link(&file_type) {
+        fs::remove_dir(path)
     } else {
         fs::remove_file(path)
     }
@@ -718,5 +786,127 @@ mod tests {
         let (_temp, source, _) = fixture();
         let renamed = rename_item(&source, "a.txt".as_ref(), "A.txt").expect("rename case");
         assert!(renamed.exists());
+    }
+
+    /// Create a fixture link, or return `false` when this machine may not create
+    /// links (Windows without Developer Mode), so the calling test can skip.
+    fn try_link(link_target: &str, link: &Path, folder: bool) -> bool {
+        #[cfg(unix)]
+        let result = {
+            let _ = folder;
+            std::os::unix::fs::symlink(link_target, link)
+        };
+        #[cfg(windows)]
+        let result = if folder {
+            std::os::windows::fs::symlink_dir(link_target, link)
+        } else {
+            std::os::windows::fs::symlink_file(link_target, link)
+        };
+        match result {
+            Ok(()) => true,
+            Err(error) if is_privilege_error(&error) => {
+                eprintln!("skipping: this machine cannot create symbolic links");
+                false
+            }
+            Err(error) => panic!("create fixture link: {error}"),
+        }
+    }
+
+    #[test]
+    fn copy_recreates_links_instead_of_following_them() {
+        let (_temp, source, destination) = fixture();
+        if !try_link("a.txt", &source.join("file_link"), false)
+            || !try_link("nested", &source.join("folder_link"), true)
+        {
+            return;
+        }
+        let errors = run(copy_op(vec![source], &destination, ConflictPolicy::Skip));
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let copied = destination.join("src");
+        for (link, points_to) in [("file_link", "a.txt"), ("folder_link", "nested")] {
+            let path = copied.join(link);
+            let metadata = fs::symlink_metadata(&path).expect("copied link exists");
+            assert!(
+                metadata.is_symlink(),
+                "{link} was followed instead of copied"
+            );
+            assert_eq!(
+                fs::read_link(&path).expect("read link"),
+                Path::new(points_to)
+            );
+        }
+        // The relative links still resolve inside the copy.
+        assert_eq!(
+            fs::read(copied.join("file_link")).expect("read via link"),
+            b"abc"
+        );
+    }
+
+    #[test]
+    fn deleting_a_folder_link_keeps_its_target() {
+        let (_temp, source, _) = fixture();
+        let link = source.join("folder_link");
+        if !try_link("nested", &link, true) {
+            return;
+        }
+        let errors = run(Operation::Delete {
+            sources: vec![link.clone()],
+            permanent: true,
+        });
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(fs::symlink_metadata(&link).is_err(), "link was not removed");
+        assert!(
+            source.join("nested").join("b.txt").exists(),
+            "link target was deleted"
+        );
+    }
+
+    #[test]
+    fn folder_sizes_do_not_follow_links() {
+        let (_temp, source, _) = fixture();
+        if !try_link("nested", &source.join("folder_link"), true) {
+            return;
+        }
+        // a.txt (3) + nested/b.txt (5) + the link itself counted as one entry.
+        let totals = tree_totals(&source);
+        assert_eq!(totals.files, 3);
+        assert!(totals.bytes >= 8);
+    }
+
+    #[test]
+    fn paths_longer_than_260_characters_work() {
+        let (_temp, source, destination) = fixture();
+        // Five 60-character folder names push the path well past Windows' old
+        // 260-character MAX_PATH limit.
+        let deep = (0..5).fold(source.clone(), |path, level| {
+            path.join(format!("{level}{}", "x".repeat(59)))
+        });
+        fs::create_dir_all(&deep).expect("create deep folders");
+        fs::write(deep.join("deep.txt"), b"deep").expect("write deep file");
+        assert!(deep.join("deep.txt").as_os_str().len() > 300);
+
+        assert_eq!(tree_totals(&source).files, 3);
+        let errors = run(copy_op(
+            vec![source.clone()],
+            &destination,
+            ConflictPolicy::Skip,
+        ));
+        assert!(errors.is_empty(), "{errors:?}");
+        let copied_deep = destination.join(
+            deep.strip_prefix(source.parent().expect("parent"))
+                .expect("deep path is under the fixture root"),
+        );
+        assert_eq!(
+            fs::read(copied_deep.join("deep.txt")).expect("read copy"),
+            b"deep"
+        );
+
+        let errors = run(Operation::Delete {
+            sources: vec![source.clone()],
+            permanent: true,
+        });
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(!source.exists());
     }
 }

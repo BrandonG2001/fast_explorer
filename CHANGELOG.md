@@ -6,7 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Copying a symbolic link now recreates the link instead of copying what it points
+  to; links to folders no longer fail mid-copy. On Windows without Developer Mode,
+  a clear error explains why the link could not be created.
+- Deleting a link to a folder on Windows removes only the link.
+
 ### Added
+
+- Tests confirming paths longer than 260 characters work for listing, copy, folder
+  sizes and delete on Windows.
 
 - Criterion benchmark suite (`cargo bench`): directory listing, opening a folder,
   sorting 100k entries by each column, natural compare, quick filter, folder sizes
