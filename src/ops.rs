@@ -279,19 +279,33 @@ impl std::ops::Add for TreeTotals {
 ///
 /// The total bytes and file count.
 pub fn tree_totals(path: &Path) -> TreeTotals {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return TreeTotals::default();
-    };
-    if !metadata.is_dir() {
-        return TreeTotals {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => folder_totals(path),
+        Ok(metadata) => TreeTotals {
             bytes: metadata.len(),
             files: 1,
-        };
+        },
+        Err(_) => TreeTotals::default(),
     }
-    read_children(path)
+}
+
+/// Measure a folder's contents using only what the directory scan already returned.
+///
+/// `DirEntry::file_type` never needs an extra system call, and on Windows
+/// `DirEntry::metadata` is free too, so there is no separate per-file lookup.
+/// Neither follows symlinks, so a link is counted as a file and never walked into.
+fn folder_totals(dir: &Path) -> TreeTotals {
+    read_children(dir)
         .unwrap_or_default()
         .par_iter()
-        .map(|child| tree_totals(&child.path()))
+        .map(|child| match child.file_type() {
+            Ok(file_type) if file_type.is_dir() => folder_totals(&child.path()),
+            Ok(_) => TreeTotals {
+                bytes: child.metadata().map_or(0, |metadata| metadata.len()),
+                files: 1,
+            },
+            Err(_) => TreeTotals::default(),
+        })
         .reduce(TreeTotals::default, |a, b| a + b)
 }
 

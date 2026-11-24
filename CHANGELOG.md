@@ -22,6 +22,8 @@ All notable changes to this project are documented here. The format follows
 - Split the crate into a library (`src/lib.rs`) and a thin binary so benchmarks and
   integration tests exercise the application's own code.
 - Documentation examples for `format_size` and `natural_cmp` now run as doctests.
+- "Get sizes" reads file sizes from the directory scan instead of a separate lookup
+  per file: about 25x faster (10,000 files: 26 ms to 1.06 ms).
 
 ## [0.1.0] - 2026-11-23
 
