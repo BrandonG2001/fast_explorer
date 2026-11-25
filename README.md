@@ -108,6 +108,7 @@ The in-app **Help** button lists the same table.
 | `src/format.rs` | Size, date and path formatting |
 | `src/error.rs` | Error types |
 | `benches/core.rs` | Criterion benchmarks |
+| `tests/gui.rs` | GUI tests (egui_kittest) driving the real app headlessly |
 | `tests/performance.rs` | Performance budget tests |
 | `tests/support/` | Fixture generators shared by benchmarks and budgets |
 | `.github/` | CI, benchmark and release workflows (see below) |

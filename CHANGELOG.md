@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- GUI tests with egui_kittest (`tests/gui.rs`): the real app is driven headlessly
+  through its accessibility tree (listing, quick filter, new folder, inline rename
+  confirm and cancel, settings window).
+
+### Fixed
+
+- The toolbar's theme selector had no accessible name (screen readers announced an
+  unnamed combo box); it is now labelled "Theme".
+
 ### Changed
 
 - The sort performance budget allows 250 ms on CI (still 150 ms locally): GitHub's

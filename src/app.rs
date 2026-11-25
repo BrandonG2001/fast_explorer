@@ -79,10 +79,21 @@ impl ExplorerApp {
     ///
     /// * `creation` - eframe's start-up context (egui context + persistent storage).
     pub fn new(creation: &eframe::CreationContext<'_>) -> Self {
-        let mut settings: Settings = creation
+        let settings: Settings = creation
             .storage
             .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
             .unwrap_or_default();
+        Self::with_settings(creation, settings)
+    }
+
+    /// Build the app from explicit settings (used by [`Self::new`] and by GUI tests,
+    /// which start the app in a temporary folder).
+    ///
+    /// # Arguments
+    ///
+    /// * `creation` - eframe's start-up context.
+    /// * `settings` - The settings to start with.
+    pub fn with_settings(creation: &eframe::CreationContext<'_>, mut settings: Settings) -> Self {
         let ctx = &creation.egui_ctx;
         if !settings.columns.contains(&SortColumn::Name) {
             settings.columns.insert(0, SortColumn::Name);
@@ -680,7 +691,7 @@ impl ExplorerApp {
                 }
                 ui.separator();
                 let mut theme = self.settings.theme;
-                egui::ComboBox::from_id_salt("theme")
+                egui::ComboBox::from_label("Theme")
                     .selected_text(theme.label())
                     .show_ui(ui, |ui| {
                         for option in Theme::ALL {

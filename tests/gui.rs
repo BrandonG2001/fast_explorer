@@ -1,0 +1,162 @@
+//! GUI tests: drive the real application headlessly with egui_kittest.
+//!
+//! The app is found and operated through its accessibility tree (the labels a screen
+//! reader would announce), the way a user would, so these tests exercise the actual
+//! widgets, keyboard shortcuts and background loading together.
+
+use std::fs;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use egui::{Event, Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use fast_explorer::app::ExplorerApp;
+use fast_explorer::settings::Settings;
+use tempfile::TempDir;
+
+/// How long to wait for background work (directory loads, file operations).
+const WAIT: Duration = Duration::from_secs(10);
+
+/// A folder with one file and one sub-folder.
+fn fixture() -> TempDir {
+    let temp = tempfile::tempdir().expect("create temp dir");
+    fs::write(temp.path().join("a.txt"), b"hello").expect("write file");
+    fs::create_dir(temp.path().join("sub")).expect("create folder");
+    temp
+}
+
+/// Start the app showing `folder` in a single lister.
+fn start(folder: &Path) -> Harness<'static, ExplorerApp> {
+    let settings = Settings {
+        tabs: [vec![folder.to_path_buf()], vec![folder.to_path_buf()]],
+        // One lister and no sidebar, so each file name appears exactly once.
+        dual_pane: false,
+        show_sidebar: false,
+        ..Settings::default()
+    };
+    Harness::builder()
+        .with_size(egui::vec2(1200.0, 700.0))
+        .build_eframe(move |creation| ExplorerApp::with_settings(creation, settings))
+}
+
+/// Step the app until a widget labelled exactly `label` appears.
+fn wait_for(harness: &mut Harness<'_, ExplorerApp>, label: &str) {
+    let deadline = Instant::now() + WAIT;
+    while harness.query_by_label(label).is_none() {
+        assert!(Instant::now() < deadline, "'{label}' never appeared");
+        harness.step();
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Step the app until `condition` holds (e.g. a file operation reached the disk).
+fn wait_until(harness: &mut Harness<'_, ExplorerApp>, what: &str, condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+        harness.step();
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Type text into whatever has keyboard focus (or the lister, for type-ahead).
+fn type_text(harness: &mut Harness<'_, ExplorerApp>, text: &str) {
+    harness.event(Event::Text(text.to_owned()));
+    harness.run_steps(2);
+}
+
+/// Press a key and let the app react.
+fn press(harness: &mut Harness<'_, ExplorerApp>, key: Key) {
+    harness.key_press(key);
+    harness.run_steps(2);
+}
+
+#[test]
+fn shows_folder_contents() {
+    let temp = fixture();
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "a.txt");
+    assert!(harness.query_by_label("sub").is_some());
+}
+
+#[test]
+fn quick_filter_narrows_the_listing() {
+    let temp = fixture();
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "a.txt");
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.run_steps(2);
+    type_text(&mut harness, ".txt");
+
+    assert!(harness.query_by_label("a.txt").is_some());
+    assert!(
+        harness.query_by_label("sub").is_none(),
+        "folder should be filtered out"
+    );
+}
+
+#[test]
+fn new_folder_dialog_creates_a_folder() {
+    let temp = fixture();
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "a.txt");
+
+    press(&mut harness, Key::F7);
+    wait_for(&mut harness, "Folder name:");
+    // The dialog proposes "New folder"; Enter accepts it.
+    press(&mut harness, Key::Enter);
+
+    let created = temp.path().join("New folder");
+    wait_until(&mut harness, "folder created", || created.is_dir());
+    wait_for(&mut harness, "New folder");
+}
+
+#[test]
+fn escape_cancels_an_inline_rename() {
+    let temp = fixture();
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "a.txt");
+
+    type_text(&mut harness, "a"); // find-as-you-type puts the cursor on a.txt
+    press(&mut harness, Key::F2);
+    type_text(&mut harness, "renamed");
+    press(&mut harness, Key::Escape);
+    harness.run_steps(5);
+
+    assert!(
+        temp.path().join("a.txt").exists(),
+        "Escape must keep the old name"
+    );
+    assert!(!temp.path().join("renamed.txt").exists());
+}
+
+#[test]
+fn enter_confirms_an_inline_rename_keeping_the_extension() {
+    let temp = fixture();
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "a.txt");
+
+    type_text(&mut harness, "a");
+    press(&mut harness, Key::F2);
+    // The name without its extension is pre-selected, so typing replaces just "a".
+    type_text(&mut harness, "renamed");
+    press(&mut harness, Key::Enter);
+
+    let renamed = temp.path().join("renamed.txt");
+    wait_until(&mut harness, "file renamed", || renamed.exists());
+    assert!(!temp.path().join("a.txt").exists());
+}
+
+#[test]
+fn settings_window_opens_with_ctrl_comma() {
+    let temp = fixture();
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "a.txt");
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    harness.run_steps(2);
+    wait_for(&mut harness, "Start folder");
+}
