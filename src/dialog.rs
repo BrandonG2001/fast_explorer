@@ -1,6 +1,5 @@
-//! Modal dialogs: copy/move, conflicts, delete confirmation, rename, new folder and help.
+//! Modal dialogs: copy/move, conflicts, delete confirmation, new folder and help.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +8,8 @@ use egui::{Key, TextEdit, Ui};
 use crate::command::SHORTCUTS;
 use crate::format::{format_size, format_time, path_label};
 use crate::ops::{ConflictPolicy, ConflictQuestion, Resolution, TransferKind};
+use crate::settings::{Preferences, TEXT_SCALE_RANGE};
+use crate::theme::Theme;
 
 /// Maximum number of item names listed in confirmation dialogs.
 const MAX_LISTED: usize = 8;
@@ -34,15 +35,6 @@ pub enum Dialog {
         /// Skip the trash.
         permanent: bool,
     },
-    /// Rename one item.
-    Rename {
-        /// Folder containing the item.
-        dir: PathBuf,
-        /// Current OS file name.
-        original: OsString,
-        /// Edited new name.
-        name: String,
-    },
     /// Create a folder.
     NewFolder {
         /// Parent folder.
@@ -67,6 +59,8 @@ pub enum Dialog {
         /// The answer picked, set when the dialog is confirmed.
         choice: Option<Resolution>,
     },
+    /// The settings window.
+    Settings(Preferences),
     /// Keyboard shortcut reference.
     Help,
 }
@@ -112,10 +106,10 @@ impl Dialog {
             Self::Delete {
                 permanent: false, ..
             } => "Delete".to_owned(),
-            Self::Rename { .. } => "Rename".to_owned(),
             Self::NewFolder { .. } => "New folder".to_owned(),
             Self::Conflict { merge: true, .. } => "Folder already exists".to_owned(),
             Self::Conflict { merge: false, .. } => "File already exists".to_owned(),
+            Self::Settings(_) => "Settings".to_owned(),
             Self::Help => "Keyboard shortcuts".to_owned(),
         }
     }
@@ -209,10 +203,6 @@ impl Dialog {
                 ui.label(text);
                 list_names(ui, sources);
             }
-            Self::Rename { original, name, .. } => {
-                ui.label(format!("Rename '{}' to:", original.to_string_lossy()));
-                focused_text_edit(ui, name);
-            }
             Self::NewFolder { name, .. } => {
                 ui.label("Folder name:");
                 focused_text_edit(ui, name);
@@ -239,9 +229,64 @@ impl Dialog {
                 });
                 ui.checkbox(apply_to_all, "Apply to all remaining conflicts");
             }
+            Self::Settings(preferences) => settings_grid(ui, preferences),
             Self::Help => help_grid(ui),
         }
     }
+}
+
+/// The settings window's form.
+fn settings_grid(ui: &mut Ui, preferences: &mut Preferences) {
+    egui::Grid::new("settings")
+        .num_columns(2)
+        .spacing([16.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Theme");
+            egui::ComboBox::from_id_salt("settings_theme")
+                .selected_text(preferences.theme.label())
+                .show_ui(ui, |ui| {
+                    for theme in Theme::ALL {
+                        ui.selectable_value(&mut preferences.theme, theme, theme.label());
+                    }
+                });
+            ui.end_row();
+
+            ui.label("If a copy target exists");
+            egui::ComboBox::from_id_salt("settings_policy")
+                .selected_text(preferences.conflict_policy.label())
+                .show_ui(ui, |ui| {
+                    for policy in ConflictPolicy::ALL {
+                        ui.selectable_value(
+                            &mut preferences.conflict_policy,
+                            policy,
+                            policy.label(),
+                        );
+                    }
+                });
+            ui.end_row();
+
+            ui.label("Recycle bin / trash");
+            ui.checkbox(
+                &mut preferences.confirm_trash,
+                "Ask before moving items there",
+            );
+            ui.end_row();
+
+            ui.label("Start folder");
+            ui.add(
+                TextEdit::singleline(&mut preferences.start_folder)
+                    .hint_text("Empty: reopen the last session's tabs")
+                    .desired_width(280.0),
+            );
+            ui.end_row();
+
+            ui.label("Text size");
+            ui.add(
+                egui::Slider::new(&mut preferences.text_scale, TEXT_SCALE_RANGE)
+                    .custom_formatter(|value, _| format!("{:.0}%", value * 100.0)),
+            );
+            ui.end_row();
+        });
 }
 
 /// "Folder" or "12.0 KB, modified 2026-11-23 21:36" for a conflict dialog.

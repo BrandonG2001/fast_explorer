@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirEntry, Metadata};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
@@ -10,11 +11,40 @@ use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use crate::error::{FsError, FsResult};
 use crate::format::{format_size, format_time};
 
+/// Whether an entry is a symbolic link, and what it points to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinkKind {
+    /// An ordinary file or folder.
+    #[default]
+    NotLink,
+    /// A link to a file.
+    File,
+    /// A link to a folder.
+    Folder,
+    /// A link whose target does not exist.
+    Broken,
+}
+
+/// The raw facts about an entry, gathered from the file system.
+#[derive(Debug, Default)]
+struct Facts {
+    is_dir: bool,
+    size: Option<u64>,
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+    hidden: bool,
+    link: LinkKind,
+    attribute_bits: u32,
+}
+
 /// One row of a directory listing.
 ///
-/// Display strings are formatted once when the listing loads (in parallel) so the
-/// UI never allocates while drawing rows. `Box<str>` is an immutable, heap-allocated
-/// string that is one machine word smaller than `String` (no spare capacity).
+/// Cheap display strings are formatted once when the listing loads (in parallel).
+/// Dates are costly to format (local time-zone conversion), so they are formatted
+/// lazily, once per entry, the first time a row shows them: a 20,000-file folder
+/// formats only the few dozen rows on screen. Either way the UI never re-formats or
+/// allocates on later frames. `Box<str>` is an immutable, heap-allocated string one
+/// machine word smaller than `String`; `OnceLock` is a cell filled at most once.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileEntry {
     os_name: OsString,
@@ -24,7 +54,12 @@ pub struct FileEntry {
     size: Option<u64>,
     size_text: Box<str>,
     modified: Option<SystemTime>,
-    modified_text: Box<str>,
+    modified_text: OnceLock<Box<str>>,
+    created: Option<SystemTime>,
+    created_text: OnceLock<Box<str>>,
+    attribute_bits: u32,
+    attributes_text: OnceLock<Box<str>>,
+    link: LinkKind,
     is_dir: bool,
     hidden: bool,
     selected: bool,
@@ -32,56 +67,68 @@ pub struct FileEntry {
 
 impl FileEntry {
     /// Build an entry from raw facts, pre-computing all display text.
-    fn new(
-        os_name: OsString,
-        is_dir: bool,
-        size: Option<u64>,
-        modified: Option<SystemTime>,
-        hidden: bool,
-    ) -> Self {
+    fn new(os_name: OsString, facts: Facts) -> Self {
         let name: Box<str> = os_name.to_string_lossy().into();
-        let kind_text: Box<str> = if is_dir {
-            "Folder".into()
-        } else {
-            Path::new(&*name).extension().map_or_else(
+        let kind_text: Box<str> = match (facts.link, facts.is_dir) {
+            (LinkKind::File, _) => "Link".into(),
+            (LinkKind::Folder, _) => "Folder link".into(),
+            (LinkKind::Broken, _) => "Broken link".into(),
+            (LinkKind::NotLink, true) => "Folder".into(),
+            (LinkKind::NotLink, false) => Path::new(&*name).extension().map_or_else(
                 || "File".into(),
                 |ext| ext.to_string_lossy().to_uppercase().into(),
-            )
+            ),
         };
         Self {
             name_lower: name.to_lowercase().into(),
-            size_text: size.map(format_size).unwrap_or_default().into(),
-            modified_text: modified.map(format_time).unwrap_or_default().into(),
+            size_text: facts.size.map(format_size).unwrap_or_default().into(),
+            modified_text: OnceLock::new(),
+            created_text: OnceLock::new(),
+            attribute_bits: facts.attribute_bits,
+            attributes_text: OnceLock::new(),
             os_name,
             name,
             kind_text,
-            size,
-            modified,
-            is_dir,
-            hidden,
+            size: facts.size,
+            modified: facts.modified,
+            created: facts.created,
+            link: facts.link,
+            is_dir: facts.is_dir,
+            hidden: facts.hidden,
             selected: false,
         }
     }
 
     /// Build an entry from a `read_dir` result. Symlinks are followed so a link to
-    /// a folder behaves like a folder; broken links appear as plain files.
+    /// a folder behaves like a folder; a broken link is shown as such.
     fn from_dir_entry(dir_entry: &DirEntry) -> Self {
-        let followed = || fs::metadata(dir_entry.path()).ok();
+        let is_link = dir_entry
+            .file_type()
+            .is_ok_and(|file_type| file_type.is_symlink());
         // `.ok()` turns a `Result` into an `Option`, discarding the error.
-        let metadata = match dir_entry.file_type() {
-            Ok(file_type) if file_type.is_symlink() => followed(),
-            _ => dir_entry.metadata().ok(),
+        let metadata = if is_link {
+            fs::metadata(dir_entry.path()).ok()
+        } else {
+            dir_entry.metadata().ok()
         };
         let is_dir = metadata.as_ref().is_some_and(Metadata::is_dir);
+        let link = match (is_link, &metadata) {
+            (false, _) => LinkKind::NotLink,
+            (true, None) => LinkKind::Broken,
+            (true, Some(_)) if is_dir => LinkKind::Folder,
+            (true, Some(_)) => LinkKind::File,
+        };
         let os_name = dir_entry.file_name();
-        let hidden = is_hidden(&os_name, metadata.as_ref());
-        Self::new(
-            os_name,
+        let facts = Facts {
             is_dir,
-            metadata.as_ref().filter(|_| !is_dir).map(Metadata::len),
-            metadata.as_ref().and_then(|m| m.modified().ok()),
-            hidden,
-        )
+            size: metadata.as_ref().filter(|_| !is_dir).map(Metadata::len),
+            modified: metadata.as_ref().and_then(|m| m.modified().ok()),
+            created: metadata.as_ref().and_then(|m| m.created().ok()),
+            hidden: is_hidden(&os_name, metadata.as_ref()),
+            link,
+            attribute_bits: metadata.as_ref().map_or(0, attribute_bits),
+        };
+        Self::new(os_name, facts)
     }
 
     /// The exact OS file name (may be non-UTF-8 on Linux); use this to build paths.
@@ -99,7 +146,7 @@ impl FileEntry {
         &self.name_lower
     }
 
-    /// "Folder", the upper-cased extension, or "File".
+    /// "Folder", the upper-cased extension, "File", or a link description.
     pub fn kind_text(&self) -> &str {
         &self.kind_text
     }
@@ -121,7 +168,30 @@ impl FileEntry {
 
     /// Pre-formatted modification time, empty when unknown.
     pub fn modified_text(&self) -> &str {
-        &self.modified_text
+        lazy_time_text(&self.modified_text, self.modified)
+    }
+
+    /// Creation time, if the OS and file system record one.
+    pub fn created(&self) -> Option<SystemTime> {
+        self.created
+    }
+
+    /// Pre-formatted creation time, empty when unknown.
+    pub fn created_text(&self) -> &str {
+        lazy_time_text(&self.created_text, self.created)
+    }
+
+    /// File attributes: letters such as "RHSA" on Windows, permissions such as
+    /// "rwxr-xr-x" on Unix.
+    pub fn attributes(&self) -> &str {
+        // Formatted on first use, like the dates, to keep loading and cloning cheap.
+        self.attributes_text
+            .get_or_init(|| format_attributes(self.attribute_bits).into())
+    }
+
+    /// Whether (and how) the entry is a symbolic link.
+    pub fn link(&self) -> LinkKind {
+        self.link
     }
 
     /// Whether this entry is a folder (or a link to one).
@@ -155,6 +225,11 @@ impl FileEntry {
     }
 }
 
+/// Format `time` into `cell` on first use and return the text (empty when unknown).
+fn lazy_time_text(cell: &OnceLock<Box<str>>, time: Option<SystemTime>) -> &str {
+    cell.get_or_init(|| time.map(format_time).unwrap_or_default().into())
+}
+
 /// Decide whether an entry is hidden on Windows (the `HIDDEN` file attribute).
 #[cfg(windows)]
 fn is_hidden(_name: &OsStr, metadata: Option<&Metadata>) -> bool {
@@ -169,6 +244,48 @@ fn is_hidden(_name: &OsStr, metadata: Option<&Metadata>) -> bool {
 fn is_hidden(name: &OsStr, _metadata: Option<&Metadata>) -> bool {
     use std::os::unix::ffi::OsStrExt;
     name.as_bytes().first() == Some(&b'.')
+}
+
+/// Raw Windows attribute bits (formatted later by `format_attributes`).
+#[cfg(windows)]
+fn attribute_bits(metadata: &Metadata) -> u32 {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes()
+}
+
+/// Windows attribute letters for raw attribute bits.
+#[cfg(windows)]
+fn format_attributes(attributes: u32) -> String {
+    /// (attribute bit, letter) in the order Explorer shows them.
+    const LETTERS: [(u32, char); 4] = [(0x1, 'R'), (0x2, 'H'), (0x4, 'S'), (0x20, 'A')];
+    LETTERS
+        .iter()
+        .filter(|&&(bit, _)| attributes & bit != 0)
+        .map(|&(_, letter)| letter)
+        .collect()
+}
+
+/// The raw Unix mode bits (formatted later by `format_attributes`).
+#[cfg(not(windows))]
+fn attribute_bits(metadata: &Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode()
+}
+
+/// Unix permissions as `ls -l` shows them, for a raw mode.
+#[cfg(not(windows))]
+fn format_attributes(mode: u32) -> String {
+    // Walk the nine permission bits from owner-read down to other-execute.
+    (0..9)
+        .rev()
+        .map(|bit| {
+            if mode & (1 << bit) == 0 {
+                '-'
+            } else {
+                ['x', 'w', 'r'][bit % 3]
+            }
+        })
+        .collect()
 }
 
 /// List a directory, gathering metadata for every entry in parallel.
@@ -205,12 +322,20 @@ pub(crate) mod tests {
 
     /// Test helper: a folder entry with the given name.
     pub(crate) fn dir_entry(name: &str) -> FileEntry {
-        FileEntry::new(name.into(), true, None, None, false)
+        let facts = Facts {
+            is_dir: true,
+            ..Facts::default()
+        };
+        FileEntry::new(name.into(), facts)
     }
 
     /// Test helper: a file entry with the given name and size.
     pub(crate) fn file_entry(name: &str, size: u64) -> FileEntry {
-        FileEntry::new(name.into(), false, Some(size), None, false)
+        let facts = Facts {
+            size: Some(size),
+            ..Facts::default()
+        };
+        FileEntry::new(name.into(), facts)
     }
 
     #[test]
@@ -247,6 +372,63 @@ pub(crate) mod tests {
         assert!(entries[0].modified().is_some());
         assert!(entries[1].is_dir());
         assert_eq!(entries[1].size(), None);
+    }
+
+    #[test]
+    fn listing_reports_attributes_and_created_time() {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        fs::write(temp.path().join("a.txt"), b"x").expect("write file");
+        let entries = list_directory(temp.path()).expect("list temp dir");
+        let entry = &entries[0];
+        assert_eq!(entry.link(), LinkKind::NotLink);
+        if cfg!(windows) {
+            // New files are marked for archiving; Windows always records creation.
+            assert!(entry.attributes().contains('A'), "{}", entry.attributes());
+            assert!(!entry.created_text().is_empty());
+        } else {
+            assert_eq!(entry.attributes().len(), 9, "{}", entry.attributes());
+            assert!(entry.attributes().starts_with("rw"));
+        }
+    }
+
+    #[test]
+    fn links_are_recognised() {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        fs::write(temp.path().join("target.txt"), b"x").expect("write target");
+        fs::create_dir(temp.path().join("folder")).expect("create folder");
+        #[cfg(unix)]
+        let made = {
+            use std::os::unix::fs::symlink;
+            symlink("target.txt", temp.path().join("file_link")).is_ok()
+                && symlink("folder", temp.path().join("folder_link")).is_ok()
+                && symlink("missing", temp.path().join("broken_link")).is_ok()
+        };
+        #[cfg(windows)]
+        let made = {
+            use std::os::windows::fs::{symlink_dir, symlink_file};
+            symlink_file("target.txt", temp.path().join("file_link")).is_ok()
+                && symlink_dir("folder", temp.path().join("folder_link")).is_ok()
+                && symlink_file("missing", temp.path().join("broken_link")).is_ok()
+        };
+        if !made {
+            eprintln!("skipping: this machine cannot create symbolic links");
+            return;
+        }
+        let entries = list_directory(temp.path()).expect("list temp dir");
+        let find = |name: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.name() == name)
+                .expect("entry listed")
+        };
+        assert_eq!(find("file_link").link(), LinkKind::File);
+        assert_eq!(find("file_link").kind_text(), "Link");
+        assert_eq!(find("folder_link").link(), LinkKind::Folder);
+        assert!(
+            find("folder_link").is_dir(),
+            "folder links still open as folders"
+        );
+        assert_eq!(find("broken_link").kind_text(), "Broken link");
     }
 
     #[test]

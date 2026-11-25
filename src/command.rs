@@ -58,6 +58,8 @@ pub enum Command {
     ToggleDualPane,
     /// Show or hide the sidebar.
     ToggleSidebar,
+    /// Show or hide the preview pane.
+    TogglePreview,
     /// Edit the path bar.
     FocusPath,
     /// Focus the quick filter.
@@ -68,6 +70,16 @@ pub enum Command {
     CopyPath,
     /// Reverse the last move or rename.
     Undo,
+    /// Put the selection on the system clipboard.
+    ClipboardCopy,
+    /// Put the selection on the clipboard, to be moved when pasted.
+    ClipboardCut,
+    /// Copy or move the clipboard's files into the current folder.
+    ClipboardPaste,
+    /// Clear the quick filter.
+    ClearFilter,
+    /// Open the settings window.
+    OpenSettings,
 }
 
 impl Command {
@@ -99,11 +111,17 @@ impl Command {
             Self::ToggleHidden => "Show hidden files",
             Self::ToggleDualPane => "Dual listers",
             Self::ToggleSidebar => "Sidebar",
+            Self::TogglePreview => "Preview",
             Self::FocusPath => "Edit path",
             Self::FocusFilter => "Quick filter",
             Self::AddFavorite => "Add to favorites",
             Self::CopyPath => "Copy path",
             Self::Undo => "Undo",
+            Self::ClipboardCopy => "Copy to clipboard",
+            Self::ClipboardCut => "Cut to clipboard",
+            Self::ClipboardPaste => "Paste",
+            Self::ClearFilter => "Clear filter",
+            Self::OpenSettings => "Settings",
         }
     }
 
@@ -158,11 +176,17 @@ pub const SHORTCUTS: &[(KeyboardShortcut, Command)] = &[
     (key(CTRL, Key::H), Command::ToggleHidden),
     (key(CTRL_SHIFT, Key::D), Command::ToggleDualPane),
     (key(CTRL_SHIFT, Key::B), Command::ToggleSidebar),
+    (key(Modifiers::ALT, Key::P), Command::TogglePreview),
     (key(CTRL, Key::L), Command::FocusPath),
     (key(CTRL, Key::F), Command::FocusFilter),
     (key(CTRL, Key::D), Command::AddFavorite),
     (key(CTRL_SHIFT, Key::C), Command::CopyPath),
     (key(CTRL, Key::Z), Command::Undo),
+    (key(CTRL, Key::C), Command::ClipboardCopy),
+    (key(CTRL, Key::X), Command::ClipboardCut),
+    (key(CTRL, Key::V), Command::ClipboardPaste),
+    (key(NONE, Key::Escape), Command::ClearFilter),
+    (key(CTRL, Key::Comma), Command::OpenSettings),
 ];
 
 /// Consume the first shortcut pressed this frame and return its command.

@@ -4,15 +4,19 @@
 //! integration tests can call the same code the application runs.
 
 pub mod app;
+pub mod clipboard;
 pub mod command;
 pub mod dialog;
+pub mod dnd;
 pub mod entry;
 pub mod error;
 pub mod format;
 pub mod lister;
 pub mod ops;
 pub mod pane;
+pub mod preview;
 pub mod settings;
 pub mod sidebar;
 pub mod sort;
 pub mod theme;
+pub mod watch;

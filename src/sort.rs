@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::entry::FileEntry;
 
-/// The column a listing is sorted by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// A lister column, which is also what a listing can be sorted by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum SortColumn {
     /// File name (natural, case-insensitive).
     #[default]
@@ -20,6 +20,82 @@ pub enum SortColumn {
     Kind,
     /// Last-modified time.
     Modified,
+    /// Creation time.
+    Created,
+    /// File attributes (Windows) or permissions (Unix).
+    Attributes,
+}
+
+impl SortColumn {
+    /// Every column, in their default order.
+    pub const ALL: [Self; 6] = [
+        Self::Name,
+        Self::Size,
+        Self::Kind,
+        Self::Modified,
+        Self::Created,
+        Self::Attributes,
+    ];
+
+    /// The columns shown by default.
+    pub const DEFAULT_VISIBLE: [Self; 4] = [Self::Name, Self::Size, Self::Kind, Self::Modified];
+
+    /// Header text.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Size => "Size",
+            Self::Kind => "Type",
+            Self::Modified => "Modified",
+            Self::Created => "Created",
+            Self::Attributes => "Attributes",
+        }
+    }
+}
+
+/// Show `column` if hidden, hide it if shown. The Name column always stays.
+///
+/// # Arguments
+///
+/// * `columns` - The visible columns, in order.
+/// * `column` - The column to toggle.
+///
+/// # Returns
+///
+/// The new list (hidden columns reappear at the end).
+pub fn toggle_column(columns: &[SortColumn], column: SortColumn) -> Vec<SortColumn> {
+    if column == SortColumn::Name {
+        return columns.to_vec();
+    }
+    if columns.contains(&column) {
+        columns
+            .iter()
+            .copied()
+            .filter(|&shown| shown != column)
+            .collect()
+    } else {
+        columns.iter().copied().chain([column]).collect()
+    }
+}
+
+/// Move `column` one place left (`-1`) or right (`+1`), if there is room.
+///
+/// # Arguments
+///
+/// * `columns` - The visible columns, in order.
+/// * `column` - The column to move.
+/// * `step` - `-1` for left, `1` for right.
+///
+/// # Returns
+///
+/// The reordered list.
+pub fn move_column(columns: &[SortColumn], column: SortColumn, step: isize) -> Vec<SortColumn> {
+    let mut columns = columns.to_vec();
+    if let Some(from) = columns.iter().position(|&shown| shown == column) {
+        let to = from.saturating_add_signed(step).min(columns.len() - 1);
+        columns.swap(from, to);
+    }
+    columns
 }
 
 /// A column plus a direction.
@@ -128,6 +204,8 @@ fn compare_entries(left: &FileEntry, right: &FileEntry, spec: SortSpec) -> Order
         SortColumn::Size => left.size().cmp(&right.size()).then_with(by_name),
         SortColumn::Kind => left.kind_text().cmp(right.kind_text()).then_with(by_name),
         SortColumn::Modified => left.modified().cmp(&right.modified()).then_with(by_name),
+        SortColumn::Created => left.created().cmp(&right.created()).then_with(by_name),
+        SortColumn::Attributes => left.attributes().cmp(right.attributes()).then_with(by_name),
     };
     let by_column = if spec.descending {
         by_column.reverse()
@@ -176,6 +254,29 @@ mod tests {
     #[test]
     fn natural_order_handles_multibyte_names() {
         assert_eq!(natural_cmp("ünïcode 2", "ünïcode 10"), Ordering::Less);
+    }
+
+    #[test]
+    fn columns_toggle_but_name_stays() {
+        let shown = SortColumn::DEFAULT_VISIBLE;
+        let without_size = toggle_column(&shown, SortColumn::Size);
+        assert_eq!(
+            without_size,
+            [SortColumn::Name, SortColumn::Kind, SortColumn::Modified]
+        );
+        let with_created = toggle_column(&without_size, SortColumn::Created);
+        assert_eq!(with_created.last(), Some(&SortColumn::Created));
+        assert_eq!(toggle_column(&shown, SortColumn::Name), shown);
+    }
+
+    #[test]
+    fn columns_move_within_bounds() {
+        let shown = SortColumn::DEFAULT_VISIBLE;
+        let moved = move_column(&shown, SortColumn::Size, 1);
+        assert_eq!(moved[1], SortColumn::Kind);
+        assert_eq!(moved[2], SortColumn::Size);
+        assert_eq!(move_column(&shown, SortColumn::Name, -1), shown);
+        assert_eq!(move_column(&shown, SortColumn::Modified, 1), shown);
     }
 
     #[test]

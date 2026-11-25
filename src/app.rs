@@ -5,19 +5,24 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{Event, Key, Ui};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
+use crate::clipboard::FileClipboard;
 use crate::command::{Command, consume_shortcut};
 use crate::dialog::{Dialog, DialogOutcome};
+use crate::dnd::{self, DropRequest, TabMove};
 use crate::lister::{ListerOutput, ListerStyle, show_lister};
 use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
 use crate::pane::{Pane, SelectMode, Tab};
-use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings};
+use crate::preview::Preview;
+use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings, apply_text_scale};
 use crate::sidebar::{Sidebar, SidebarAction};
+use crate::sort::SortColumn;
 use crate::theme::Theme;
+use crate::watch::{self, FolderWatcher};
 
 /// Rows moved by Page Up / Page Down.
 const PAGE_ROWS: isize = 20;
@@ -49,6 +54,14 @@ pub struct ExplorerApp {
     settings: Settings,
     panes: [Pane; 2],
     sidebar: Sidebar,
+    /// Refreshes listers when their folders change outside the app.
+    watcher: FolderWatcher,
+    preview: Preview,
+    clipboard: FileClipboard,
+    /// The folder last shown in the window title.
+    title_path: Option<PathBuf>,
+    /// Whether a text box had keyboard focus at the end of the last frame.
+    text_was_focused: bool,
     dialog: Option<Dialog>,
     operations: Vec<OpHandle>,
     /// Completed moves and renames, newest last.
@@ -66,25 +79,42 @@ impl ExplorerApp {
     ///
     /// * `creation` - eframe's start-up context (egui context + persistent storage).
     pub fn new(creation: &eframe::CreationContext<'_>) -> Self {
-        let settings: Settings = creation
+        let mut settings: Settings = creation
             .storage
             .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
             .unwrap_or_default();
         let ctx = &creation.egui_ctx;
+        if !settings.columns.contains(&SortColumn::Name) {
+            settings.columns.insert(0, SortColumn::Name);
+        }
         settings.theme.apply(ctx);
+        apply_text_scale(ctx, settings.text_scale);
         ctx.set_zoom_factor(settings.zoom.clamp(MIN_ZOOM, MAX_ZOOM));
         // `[0, 1].map(..)` builds a fixed-size array `[Pane; 2]` without a Vec.
+        // A configured start folder replaces the last session's tabs.
+        let start = settings
+            .start_folder
+            .clone()
+            .filter(|folder| folder.is_dir())
+            .map(|folder| [vec![folder.clone()], vec![folder]]);
         let panes = [0, 1].map(|index| {
-            Pane::new(
-                &settings.tabs[index],
-                settings.active_tabs[index],
-                settings.show_hidden,
-                ctx,
-            )
+            let (tabs, active) = match &start {
+                Some(start) => (&start[index], 0),
+                None => (&settings.tabs[index], settings.active_tabs[index]),
+            };
+            Pane::new(tabs, active, settings.show_hidden, ctx)
         });
         let (size_sender, size_receiver) = mpsc::channel();
         Self {
             sidebar: Sidebar::new(ctx),
+            preview: Preview::new(ctx),
+            clipboard: FileClipboard::new(),
+            title_path: None,
+            text_was_focused: false,
+            watcher: {
+                let ctx = ctx.clone();
+                FolderWatcher::new(move || ctx.request_repaint())
+            },
             panes,
             settings,
             dialog: None,
@@ -161,15 +191,9 @@ impl ExplorerApp {
             Command::Refresh => self.refresh_all(ctx),
             Command::Copy => self.begin_transfer(TransferKind::Copy),
             Command::Move => self.begin_transfer(TransferKind::Move),
-            Command::Rename => {
-                let tab = self.active_tab();
-                if let Some(entry) = tab.cursor_entry() {
-                    self.dialog = Some(Dialog::Rename {
-                        dir: tab.path().to_path_buf(),
-                        original: entry.os_name().to_os_string(),
-                        name: entry.name().to_owned(),
-                    });
-                }
+            Command::Rename => self.active_tab_mut().start_rename(),
+            Command::ClearFilter => {
+                self.active_tab_mut().clear_filter();
             }
             Command::NewFolder => {
                 self.dialog = Some(Dialog::NewFolder {
@@ -179,12 +203,19 @@ impl ExplorerApp {
             }
             Command::Trash | Command::Delete => {
                 let sources = self.targets();
-                if !sources.is_empty() {
-                    self.dialog = Some(Dialog::Delete {
-                        sources,
-                        permanent: command == Command::Delete,
-                    });
+                let permanent = command == Command::Delete;
+                if sources.is_empty() {
+                    return;
                 }
+                // Permanent deletes always ask; trashing asks unless turned off.
+                if permanent || self.settings.confirm_trash {
+                    self.dialog = Some(Dialog::Delete { sources, permanent });
+                } else {
+                    self.spawn_operation(Operation::Delete { sources, permanent }, ctx);
+                }
+            }
+            Command::OpenSettings => {
+                self.dialog = Some(Dialog::Settings(self.settings.preferences()));
             }
             Command::CalcSizes => self.calc_sizes(ctx),
             Command::SelectAll => self.active_tab_mut().select_all(true),
@@ -223,6 +254,7 @@ impl ExplorerApp {
             }
             Command::ToggleDualPane => self.settings.dual_pane = !self.settings.dual_pane,
             Command::ToggleSidebar => self.settings.show_sidebar = !self.settings.show_sidebar,
+            Command::TogglePreview => self.settings.show_preview = !self.settings.show_preview,
             Command::FocusPath => {
                 let text = self.active_tab().path().display().to_string();
                 self.active_pane().path_edit = Some(text);
@@ -234,6 +266,33 @@ impl ExplorerApp {
                     self.settings.favorites.push(path);
                 }
             }
+            Command::ClipboardCopy | Command::ClipboardCut => {
+                let paths = self.targets();
+                if paths.is_empty() {
+                    return;
+                }
+                let cut = command == Command::ClipboardCut;
+                let verb = if cut { "Cut" } else { "Copied" };
+                match self.clipboard.set_files(&paths, cut) {
+                    Ok(()) => self.set_status(
+                        format!("{verb} {} item(s) to the clipboard", paths.len()),
+                        false,
+                    ),
+                    Err(error) => self.set_status(format!("Clipboard: {error}"), true),
+                }
+            }
+            Command::ClipboardPaste => match self.clipboard.take_files() {
+                Some((sources, kind)) => {
+                    let operation = Operation::Transfer {
+                        kind,
+                        sources,
+                        destination: self.active_tab().path().to_path_buf(),
+                        policy: self.settings.conflict_policy,
+                    };
+                    self.spawn_operation(operation, ctx);
+                }
+                None => self.set_status("The clipboard holds no files", false),
+            },
             Command::Undo => match self.undo.pop_back() {
                 Some(entry) => {
                     self.set_status(format!("Undoing {}", entry.label()), false);
@@ -318,6 +377,7 @@ impl ExplorerApp {
         for tab in self.all_tabs_mut() {
             tab.poll();
         }
+        self.refresh_changed_folders(ctx);
         // Drain every size result that arrived since the last frame, then apply them
         // to each tab in a single pass (instead of one listing scan per result).
         let sizes: Vec<(PathBuf, u64)> = self.size_receiver.try_iter().collect();
@@ -348,6 +408,117 @@ impl ExplorerApp {
             self.report_operation(report);
         }
         self.refresh_all(ctx);
+    }
+
+    /// Apply an in-place rename in lister `pane`, remembering it for undo.
+    fn finish_rename(
+        &mut self,
+        pane: usize,
+        original: &std::ffi::OsStr,
+        name: &str,
+        ctx: &egui::Context,
+    ) {
+        if original == name.trim() {
+            return;
+        }
+        let dir = self.panes[pane].tab().path().to_path_buf();
+        match ops::rename_item(&dir, original, name) {
+            Ok(renamed) => {
+                self.remember_undo(UndoEntry::rename(dir.join(original), renamed));
+                self.panes[pane]
+                    .tab_mut()
+                    .refresh_and_focus(name.trim(), ctx);
+            }
+            Err(error) => self.set_status(error.to_string(), true),
+        }
+    }
+
+    /// Show the active folder in the window title (only when it changes).
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let path = self.active_tab().path();
+        if self.title_path.as_deref() != Some(path) {
+            let title = format!("{} - Fast Explorer", path.display());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+            self.title_path = Some(path.to_path_buf());
+        }
+    }
+
+    /// Reorder a tab, or move it to the other lister (which then becomes active).
+    fn move_tab(&mut self, tab_move: TabMove) {
+        let TabMove {
+            from,
+            to_pane,
+            to_index,
+        } = tab_move;
+        if from.pane == to_pane {
+            return self.panes[to_pane].move_tab(from.index, to_index);
+        }
+        if let Some(tab) = self.panes[from.pane].take_tab(from.index) {
+            self.panes[to_pane].insert_tab(to_index, tab);
+            self.settings.active_pane = to_pane;
+        }
+    }
+
+    /// Copy or move items dragged within the app (see [`dnd::drop_kind`]).
+    fn drop_items(&mut self, request: &DropRequest, ctx: &egui::Context) {
+        let sources = request.items.paths().to_vec();
+        let Some(first) = sources.first() else {
+            return;
+        };
+        let modifiers = ctx.input(|input| input.modifiers);
+        let kind = dnd::drop_kind(modifiers, first, &request.destination);
+        let operation = Operation::Transfer {
+            kind,
+            sources,
+            destination: request.destination.clone(),
+            policy: self.settings.conflict_policy,
+        };
+        self.spawn_operation(operation, ctx);
+    }
+
+    /// Copy files dropped from other programs into the lister under the pointer
+    /// (or the active one). They are always copied, never moved, so another
+    /// program's files are not taken away unexpectedly.
+    fn drop_external_files(&mut self, listers: &[(usize, ListerOutput)], ctx: &egui::Context) {
+        let (sources, pointer) = ctx.input(|input| {
+            let sources: Vec<PathBuf> = input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect();
+            (sources, input.pointer.latest_pos())
+        });
+        if sources.is_empty() {
+            return;
+        }
+        let pane = listers
+            .iter()
+            .find(|(_, output)| pointer.is_some_and(|pos| output.rect.contains(pos)))
+            .map_or(self.active_index(), |&(index, _)| index);
+        let operation = Operation::Transfer {
+            kind: TransferKind::Copy,
+            sources,
+            destination: self.panes[pane].tab().path().to_path_buf(),
+            policy: self.settings.conflict_policy,
+        };
+        self.spawn_operation(operation, ctx);
+    }
+
+    /// Reload listers whose folders changed on disk (live refresh).
+    fn refresh_changed_folders(&mut self, ctx: &egui::Context) {
+        self.watcher
+            .sync(self.panes.iter().flat_map(Pane::tabs).map(Tab::path));
+        for folder in self.watcher.poll(Instant::now()) {
+            for tab in self.all_tabs_mut().filter(|tab| tab.path() == folder) {
+                tab.refresh(ctx);
+            }
+            self.sidebar.invalidate_folder(&folder);
+        }
+        if self.watcher.has_pending() {
+            // Come back once the debounce delay has passed, even without input.
+            ctx.request_repaint_after(watch::QUIET);
+        }
     }
 
     fn report_operation(&mut self, report: OpReport) {
@@ -488,6 +659,7 @@ impl ExplorerApp {
                 let toggles = [
                     (Command::ToggleDualPane, self.settings.dual_pane),
                     (Command::ToggleSidebar, self.settings.show_sidebar),
+                    (Command::TogglePreview, self.settings.show_preview),
                     (Command::ToggleHidden, self.settings.show_hidden),
                 ];
                 for (toggle, on) in toggles {
@@ -526,6 +698,9 @@ impl ExplorerApp {
                     .clicked()
                 {
                     ui.ctx().set_zoom_factor(1.0);
+                }
+                if command_button(ui, Command::OpenSettings, None) {
+                    command = Some(Command::OpenSettings);
                 }
                 if ui.button("Help").clicked() {
                     self.dialog = Some(Dialog::Help);
@@ -581,9 +756,11 @@ impl ExplorerApp {
     fn listers(&mut self, ui: &mut Ui) -> Vec<(usize, ListerOutput)> {
         let active = self.active_index();
         let folder_color = self.settings.theme.folder_color();
+        let columns = &self.settings.columns;
         let style = |index: usize| ListerStyle {
             is_active: index == active,
             folder_color,
+            columns,
         };
         if !self.settings.dual_pane {
             let output = show_lister(ui, &mut self.panes[active], active, style(active));
@@ -665,21 +842,18 @@ impl ExplorerApp {
                     handle.answer(choice, apply_to_all);
                 }
             }
-            Dialog::Rename {
-                dir,
-                original,
-                name,
-            } => match ops::rename_item(&dir, &original, &name) {
-                Ok(renamed) => {
-                    self.remember_undo(UndoEntry::rename(dir.join(&original), renamed));
-                    self.active_tab_mut().refresh_and_focus(name.trim(), ctx);
-                }
-                Err(error) => self.set_status(error.to_string(), true),
-            },
             Dialog::NewFolder { dir, name } => match ops::create_folder(&dir, &name) {
                 Ok(_) => self.active_tab_mut().refresh_and_focus(name.trim(), ctx),
                 Err(error) => self.set_status(error.to_string(), true),
             },
+            Dialog::Settings(preferences) => {
+                let theme = preferences.theme;
+                if let Err(message) = self.settings.apply_preferences(preferences) {
+                    self.set_status(message, true);
+                }
+                theme.apply(ctx);
+                apply_text_scale(ctx, self.settings.text_scale);
+            }
             Dialog::Help => {}
         }
     }
@@ -712,10 +886,19 @@ impl eframe::App for ExplorerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_background(&ctx);
+        self.update_title(&ctx);
         self.open_pending_conflict();
         self.handle_zoom(&ctx);
-        // Listers own the keyboard unless a text box (filter, path, dialog) is being edited.
-        if self.dialog.is_none() && !ctx.text_edit_focused() {
+        // Text boxes still get Ctrl+X/C/V for text (the app receives those keys itself).
+        if ctx.text_edit_focused() {
+            self.clipboard.forward_text_shortcuts(&ctx);
+        }
+        // Listers own the keyboard unless a text box (filter, path, rename, dialog) is
+        // being edited. egui drops a text box's focus at the start of the frame in which
+        // Escape or Enter ends the edit, so also skip that frame: the key belongs to the
+        // text box (e.g. Escape cancels a rename) and must not trigger a shortcut too.
+        let text_editing = ctx.text_edit_focused() || self.text_was_focused;
+        if self.dialog.is_none() && !text_editing {
             // egui moves focus between buttons on Tab/arrows before this code runs;
             // drop that focus so those keys drive the listers instead.
             ctx.memory_mut(|memory| {
@@ -743,15 +926,39 @@ impl eframe::App for ExplorerApp {
                 Some(SidebarAction::RemoveFavorite(index)) => {
                     self.settings.favorites.remove(index);
                 }
+                Some(SidebarAction::Drop(request)) => self.drop_items(&request, &ctx),
                 None => {}
             }
+        }
+        if self.settings.show_preview {
+            let tab = self.active_tab();
+            let cursor = tab
+                .cursor_entry()
+                .map(|entry| tab.path().join(entry.os_name()));
+            egui::Panel::right("preview")
+                .resizable(true)
+                .default_size(320.0)
+                .show(ui, |ui| self.preview.show(ui, cursor));
         }
         let outputs = egui::CentralPanel::default()
             .show(ui, |ui| self.listers(ui))
             .inner;
+        self.drop_external_files(&outputs, &ctx);
         for (index, output) in outputs {
             if output.activated {
                 self.settings.active_pane = index;
+            }
+            if let Some(request) = output.drop {
+                self.drop_items(&request, &ctx);
+            }
+            if let Some(tab_move) = output.tab_move {
+                self.move_tab(tab_move);
+            }
+            if let Some(columns) = output.columns {
+                self.settings.columns = columns;
+            }
+            if let Some((original, name)) = output.rename {
+                self.finish_rename(index, &original, &name, &ctx);
             }
             if let Some(error) = output.error {
                 self.set_status(error, true);
@@ -762,6 +969,8 @@ impl eframe::App for ExplorerApp {
             self.execute(command, &ctx);
         }
 
+        self.text_was_focused = ctx.text_edit_focused();
+        dnd::show_drag_label(&ctx);
         self.show_dialog(&ctx);
         if !self.operations.is_empty() {
             ctx.request_repaint_after(PROGRESS_REPAINT);

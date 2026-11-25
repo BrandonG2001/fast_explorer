@@ -6,6 +6,58 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-24
+
+### Added
+
+- Live refresh: listers and the folder tree update when files change outside the
+  app. Bursts of changes are coalesced (refresh after 250 ms of quiet, or at least
+  once a second while a folder keeps changing); selection and cursor are kept.
+- Drag and drop: drag files onto the other lister, a folder row, or a folder in the
+  sidebar tree or favorites. Ctrl copies, Shift moves; otherwise items move within a
+  drive and copy across drives. Files dropped from other programs are copied in.
+- Preview pane (Alt+P or the toolbar): images (PNG, JPEG, GIF, BMP, WebP, ICO,
+  scaled to fit), the first 64 KB of text files, and summaries of folders and binary
+  files. A single background worker always skips to the newest file.
+- File clipboard: Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste files through the
+  system clipboard in the format other file managers use, so files move between
+  Fast Explorer and Explorer (or a Linux file manager) both ways. Pasting what was
+  cut in Fast Explorer moves it; anything else is copied.
+- Rename in place: F2 edits the name in its row with the name (without extension)
+  pre-selected; Enter or clicking elsewhere confirms, Escape cancels. Replaces the
+  rename dialog.
+- Symbolic links are shown as links: italic names, an arrow on the icon, and the type
+  "Link", "Folder link" or, in red, "Broken link".
+- Free space on the drive in each lister's status line.
+- The window title shows the active folder.
+- Escape clears the quick filter.
+- Right-clicking empty space offers New folder, Paste, Select all and Refresh.
+- Column widths are remembered between sessions (the splitter already was).
+- Configurable columns: right-click a column header to show or hide columns or move
+  them left or right; new Created and Attributes columns (Windows attribute letters,
+  Unix permissions), both sortable. The layout is saved and shared by both listers.
+- Drag tabs to reorder them, or onto the other lister's tab strip to move them there.
+- Settings window (Ctrl+, or the toolbar): theme, default conflict policy, whether to
+  confirm moving items to the trash (permanent deletes always ask), a start folder
+  that replaces session restore, and text size independent of zoom.
+
+### Changed
+
+- File names use the theme's strong text colour, easier to read than egui's grey.
+- Dates are formatted the first time a row is shown instead of for every entry at
+  load: opening a 20,000-file folder is 14% faster than in 0.2.0 despite the new
+  Created column (listing alone: 24% faster).
+
+### Fixed
+
+- The clipboard never worked: "Copy path" (Ctrl+Shift+C) did nothing, and text could
+  not be copied or pasted in the path bar, filter or dialogs. eframe's `clipboard`
+  feature had been left off along with its other defaults.
+- Shift+Delete (delete permanently) never worked on Windows: the window layer
+  treated it as "cut". The app now receives these keys itself.
+- The key that ends text editing (Escape, Enter) no longer also triggers a lister
+  shortcut in the same frame; e.g. Enter in the path bar no longer opens an item too.
+
 ## [0.2.0] - 2026-11-24
 
 ### Fixed

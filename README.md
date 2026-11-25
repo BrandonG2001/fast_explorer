@@ -7,12 +7,21 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
 ## Features
 
 - **Dual listers** side by side with a draggable splitter (or a single lister).
-- **Tabs** in each lister, with back/forward history per tab.
+- **Tabs** in each lister, with back/forward history per tab; drag tabs to reorder
+  them or move them to the other lister.
 - **Breadcrumb path bar**: click a segment to jump there, or click the empty space
   after it (Ctrl+L) to type a path.
+- **Drag and drop** between listers, folders and the sidebar (Ctrl copies, Shift
+  moves), and from other programs into a lister.
+- **File clipboard**: Ctrl+C / Ctrl+X / Ctrl+V work with Explorer and Linux file
+  managers in both directions.
+- **Preview pane** (Alt+P) for images, text files and folders.
+- **Live refresh**: listers update by themselves when files change outside the app.
 - **Quick filter** (Ctrl+F) that narrows the listing as you type.
 - **Find-as-you-type**: type letters in a lister to jump to the first matching name.
 - **Sidebar** with favorites and a folder tree that expands to the current folder.
+- **Configurable columns** (right-click a header): Name, Size, Type, Modified,
+  Created and Attributes.
 - **Natural sorting** (`file2` before `file10`), folders first, by name/size/type/date.
 - **Background file operations** with progress bars and cancel buttons: copy, move,
   delete to recycle bin/trash, permanent delete. Folder trees are copied in parallel.
@@ -20,6 +29,8 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
   keep both (`name (2).txt`), overwrite / merge, or skip.
 - **Undo** (Ctrl+Z) for moves and renames.
 - **Get sizes** (Ctrl+G) calculates folder sizes in parallel.
+- **Settings window** (Ctrl+,): theme, conflict policy, trash confirmation, start
+  folder, text size.
 - **Themes**: Dark (default), Light, Dark Blue and Gray.
 - **Zoom** with Ctrl+mouse wheel or Ctrl +/-.
 - Session (tabs, theme, zoom, favorites, layout) is restored on the next start.
@@ -51,7 +62,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Arrows, PgUp/PgDn, Home/End | Move cursor (Shift extends, Ctrl moves without selecting) |
 | Space / Insert | Toggle selection |
 | Ctrl+A / Ctrl+Shift+A | Select all / none |
-| F2 | Rename |
+| F2 | Rename in place (Enter confirms, Escape cancels) |
 | F5 / F6 | Copy / move to the other lister |
 | F7 | New folder |
 | Delete, F8 | Delete to recycle bin / trash |
@@ -61,12 +72,15 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+T / Ctrl+W / Ctrl+Tab | New / close / next tab |
 | Ctrl+U | Swap listers |
 | Ctrl+M | Show the same folder in the other lister |
-| Ctrl+L / Ctrl+F | Edit path / quick filter |
+| Ctrl+L / Ctrl+F | Edit path / quick filter (Escape clears it) |
 | Ctrl+D | Add current folder to favorites |
 | Ctrl+Shift+C | Copy selected paths |
 | Ctrl+Z | Undo the last move or rename |
+| Ctrl+, | Settings |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste files via the system clipboard |
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
+| Alt+P | Toggle the preview pane |
 
 The in-app **Help** button lists the same table.
 
@@ -78,12 +92,16 @@ The in-app **Help** button lists the same table.
 | `src/lib.rs` | Library root, so benchmarks and tests run the application's own code |
 | `src/app.rs` | Application state, command dispatch, toolbars, keyboard handling |
 | `src/lister.rs` | Drawing a lister: tabs, path bar, filter, file table, status |
+| `src/preview.rs` | Preview pane and its background loader |
 | `src/pane.rs` | Lister/tab state: history, async loading, filter, sort, selection |
 | `src/entry.rs` | Directory entries and parallel directory listing |
 | `src/ops.rs` | Copy/move/delete/rename/new folder and folder sizes |
 | `src/sidebar.rs` | Favorites and the lazy folder tree |
+| `src/watch.rs` | Live refresh: folder watching and debouncing |
+| `src/clipboard.rs` | File and text clipboard |
 | `src/command.rs` | Command enum and keyboard shortcut table |
 | `src/dialog.rs` | Modal dialogs |
+| `src/dnd.rs` | Drag-and-drop targets and copy/move rules |
 | `src/sort.rs` | Natural sort and column sorting |
 | `src/theme.rs` | Colour themes |
 | `src/settings.rs` | Persisted settings |
@@ -126,7 +144,7 @@ cargo test --release --test performance -- --ignored --test-threads=1 --nocaptur
 
 | Scenario | Measured | Budget |
 |---|---|---|
-| Open a folder of 20,000 files (list, sort, show) | 21.6 ms | 150 ms |
+| Open a folder of 20,000 files (list, sort, show) | 18.6 ms | 150 ms |
 | Sort 100,000 entries | 13.7 ms | 150 ms |
 | One quick-filter keystroke over 20,000 entries | 0.37 ms | 16 ms (one 60 Hz frame) |
 | Folder sizes for 100 folders / 10,000 files | 1.06 ms (26 ms in v0.1.0) | 250 ms |

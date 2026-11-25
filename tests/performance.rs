@@ -44,10 +44,16 @@ const COPY_BUDGET: Duration = Duration::from_secs(3);
 
 /// Run `work` [`RUNS`] times and return the fastest duration.
 fn best_of(mut work: impl FnMut()) -> Duration {
+    best_of_with(|| (), |()| work())
+}
+
+/// Like [`best_of`], but each run first gets fresh input from `setup`, untimed.
+fn best_of_with<T>(mut setup: impl FnMut() -> T, mut work: impl FnMut(T)) -> Duration {
     (0..RUNS)
         .map(|_| {
+            let input = setup();
             let start = Instant::now();
-            work();
+            work(input);
             start.elapsed()
         })
         .min()
@@ -83,13 +89,11 @@ fn opening_a_large_folder_is_instant() {
 fn sorting_a_huge_listing_is_fast() {
     let dir = support::flat_dir();
     let entries = support::big_listing(dir.path());
-    let mut batch = entries.clone();
-    let measured = best_of(|| {
-        // Restore the unsorted order before each run (not timed separately: a
-        // 100k-entry clone is a small fraction of the budget).
-        batch.clone_from(&entries);
-        sort_entries(&mut batch, SortSpec::default());
-    });
+    // Each run sorts a fresh unsorted copy; making the copy is not timed.
+    let measured = best_of_with(
+        || entries.clone(),
+        |mut batch| sort_entries(&mut batch, SortSpec::default()),
+    );
     assert_within("sorting 100k entries by name", measured, SORT_BUDGET);
 }
 

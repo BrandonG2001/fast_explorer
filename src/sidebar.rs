@@ -8,6 +8,7 @@ use std::thread;
 
 use egui::collapsing_header::CollapsingState;
 
+use crate::dnd::{self, DropRequest, DropState};
 use crate::entry::{FileEntry, list_directory};
 use crate::format::path_label;
 use crate::sort::natural_cmp;
@@ -19,6 +20,8 @@ pub enum SidebarAction {
     Navigate(PathBuf),
     /// Remove the favorite at this index.
     RemoveFavorite(usize),
+    /// Items were dragged onto a favorite or tree folder.
+    Drop(DropRequest),
 }
 
 /// Sidebar state: drive roots and a cache of each expanded folder's sub-folders.
@@ -61,6 +64,15 @@ impl Sidebar {
         self.children.clear();
     }
 
+    /// Forget the cached sub-folders of one folder, e.g. after it changed on disk.
+    ///
+    /// # Arguments
+    ///
+    /// * `folder` - The folder whose children changed.
+    pub fn invalidate_folder(&mut self, folder: &Path) {
+        self.children.remove(folder);
+    }
+
     /// Draw the sidebar.
     ///
     /// # Arguments
@@ -101,6 +113,9 @@ impl Sidebar {
                 if response.clicked() {
                     action = Some(SidebarAction::Navigate(path.clone()));
                 }
+                if let DropState::Dropped(request) = dnd::drop_target(&response, path, true) {
+                    action = Some(SidebarAction::Drop(request));
+                }
                 response.context_menu(|ui| {
                     if ui.button("Remove from favorites").clicked() {
                         action = Some(SidebarAction::RemoveFavorite(index));
@@ -135,11 +150,12 @@ impl Sidebar {
         let state = CollapsingState::load_with_default_open(ui.ctx(), tree_id(path), false);
         state
             .show_header(ui, |ui| {
-                if ui
-                    .selectable_label(path == current, path_label(path))
-                    .clicked()
-                {
+                let response = ui.selectable_label(path == current, path_label(path));
+                if response.clicked() {
                     *action = Some(SidebarAction::Navigate(path.to_path_buf()));
+                }
+                if let DropState::Dropped(request) = dnd::drop_target(&response, path, true) {
+                    *action = Some(SidebarAction::Drop(request));
                 }
             })
             .body(|ui| {
