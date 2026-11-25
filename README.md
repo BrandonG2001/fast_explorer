@@ -10,6 +10,8 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
 - **Tabs** in each lister, with back/forward history per tab.
 - **Breadcrumb path bar**: click a segment to jump there, or click the empty space
   after it (Ctrl+L) to type a path.
+- **Drag and drop** between listers, folders and the sidebar (Ctrl copies, Shift
+  moves), and from other programs into a lister.
 - **Live refresh**: listers update by themselves when files change outside the app.
 - **Quick filter** (Ctrl+F) that narrows the listing as you type.
 - **Find-as-you-type**: type letters in a lister to jump to the first matching name.
@@ -86,6 +88,7 @@ The in-app **Help** button lists the same table.
 | `src/watch.rs` | Live refresh: folder watching and debouncing |
 | `src/command.rs` | Command enum and keyboard shortcut table |
 | `src/dialog.rs` | Modal dialogs |
+| `src/dnd.rs` | Drag-and-drop targets and copy/move rules |
 | `src/sort.rs` | Natural sort and column sorting |
 | `src/theme.rs` | Colour themes |
 | `src/settings.rs` | Persisted settings |

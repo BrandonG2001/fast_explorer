@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
 - Live refresh: listers and the folder tree update when files change outside the
   app. Bursts of changes are coalesced (refresh after 250 ms of quiet, or at least
   once a second while a folder keeps changing); selection and cursor are kept.
+- Drag and drop: drag files onto the other lister, a folder row, or a folder in the
+  sidebar tree or favorites. Ctrl copies, Shift moves; otherwise items move within a
+  drive and copy across drives. Files dropped from other programs are copied in.
 
 ### Fixed
 

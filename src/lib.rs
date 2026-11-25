@@ -6,6 +6,7 @@
 pub mod app;
 pub mod command;
 pub mod dialog;
+pub mod dnd;
 pub mod entry;
 pub mod error;
 pub mod format;

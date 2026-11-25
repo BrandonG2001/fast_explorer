@@ -12,6 +12,7 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::command::{Command, consume_shortcut};
 use crate::dialog::{Dialog, DialogOutcome};
+use crate::dnd::{self, DropRequest};
 use crate::lister::{ListerOutput, ListerStyle, show_lister};
 use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
 use crate::pane::{Pane, SelectMode, Tab};
@@ -356,6 +357,52 @@ impl ExplorerApp {
             self.report_operation(report);
         }
         self.refresh_all(ctx);
+    }
+
+    /// Copy or move items dragged within the app (see [`dnd::drop_kind`]).
+    fn drop_items(&mut self, request: &DropRequest, ctx: &egui::Context) {
+        let sources = request.items.paths().to_vec();
+        let Some(first) = sources.first() else {
+            return;
+        };
+        let modifiers = ctx.input(|input| input.modifiers);
+        let kind = dnd::drop_kind(modifiers, first, &request.destination);
+        let operation = Operation::Transfer {
+            kind,
+            sources,
+            destination: request.destination.clone(),
+            policy: self.settings.conflict_policy,
+        };
+        self.spawn_operation(operation, ctx);
+    }
+
+    /// Copy files dropped from other programs into the lister under the pointer
+    /// (or the active one). They are always copied, never moved, so another
+    /// program's files are not taken away unexpectedly.
+    fn drop_external_files(&mut self, listers: &[(usize, ListerOutput)], ctx: &egui::Context) {
+        let (sources, pointer) = ctx.input(|input| {
+            let sources: Vec<PathBuf> = input
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect();
+            (sources, input.pointer.latest_pos())
+        });
+        if sources.is_empty() {
+            return;
+        }
+        let pane = listers
+            .iter()
+            .find(|(_, output)| pointer.is_some_and(|pos| output.rect.contains(pos)))
+            .map_or(self.active_index(), |&(index, _)| index);
+        let operation = Operation::Transfer {
+            kind: TransferKind::Copy,
+            sources,
+            destination: self.panes[pane].tab().path().to_path_buf(),
+            policy: self.settings.conflict_policy,
+        };
+        self.spawn_operation(operation, ctx);
     }
 
     /// Reload listers whose folders changed on disk (live refresh).
@@ -767,15 +814,20 @@ impl eframe::App for ExplorerApp {
                 Some(SidebarAction::RemoveFavorite(index)) => {
                     self.settings.favorites.remove(index);
                 }
+                Some(SidebarAction::Drop(request)) => self.drop_items(&request, &ctx),
                 None => {}
             }
         }
         let outputs = egui::CentralPanel::default()
             .show(ui, |ui| self.listers(ui))
             .inner;
+        self.drop_external_files(&outputs, &ctx);
         for (index, output) in outputs {
             if output.activated {
                 self.settings.active_pane = index;
+            }
+            if let Some(request) = output.drop {
+                self.drop_items(&request, &ctx);
             }
             if let Some(error) = output.error {
                 self.set_status(error, true);
@@ -786,6 +838,7 @@ impl eframe::App for ExplorerApp {
             self.execute(command, &ctx);
         }
 
+        dnd::show_drag_label(&ctx);
         self.show_dialog(&ctx);
         if !self.operations.is_empty() {
             ctx.request_repaint_after(PROGRESS_REPAINT);

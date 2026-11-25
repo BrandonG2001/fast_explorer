@@ -7,13 +7,14 @@ use egui::{Align, Color32, Key, Layout, RichText, Sense, Stroke, TextEdit, Ui, v
 use egui_extras::{Column, TableBuilder};
 
 use crate::command::Command;
+use crate::dnd::{self, DraggedItems, DropRequest, DropState};
 use crate::entry::FileEntry;
 use crate::format::{format_size, path_label};
 use crate::pane::{LoadState, Pane, SelectMode, Tab};
 use crate::sort::SortColumn;
 
 /// What happened in a lister this frame that the app must handle.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ListerOutput {
     /// The user clicked inside this lister, making it the active one.
     pub activated: bool,
@@ -21,6 +22,10 @@ pub struct ListerOutput {
     pub command: Option<Command>,
     /// An error to show in the status bar (e.g. an invalid typed path).
     pub error: Option<String>,
+    /// Items dragged inside the app and dropped into this lister or one of its folders.
+    pub drop: Option<DropRequest>,
+    /// The area the lister occupies, to route files dropped from other programs.
+    pub rect: egui::Rect,
 }
 
 /// Colours and flags the lister needs from the app.
@@ -61,14 +66,17 @@ pub fn show_lister(
     let mut output = ListerOutput {
         activated: ui.rect_contains_pointer(ui.max_rect())
             && ui.input(|input| input.pointer.any_pressed()),
-        ..ListerOutput::default()
+        command: None,
+        error: None,
+        drop: None,
+        rect: ui.max_rect(),
     };
     let stroke = if style.is_active {
         Stroke::new(2.0, ui.visuals().selection.bg_fill)
     } else {
         Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
     };
-    egui::Frame::group(ui.style())
+    let frame = egui::Frame::group(ui.style())
         .stroke(stroke)
         .inner_margin(4.0)
         .show(ui, |ui| {
@@ -91,6 +99,15 @@ pub fn show_lister(
                 });
             });
         });
+    // The whole lister accepts drops into its current folder, unless a folder row
+    // inside it already took (or is highlighting) the drop.
+    if output.drop.is_none() {
+        let id = ui.scope_id().with(("lister_drop", pane_index));
+        let response = ui.interact(frame.response.rect, id, Sense::hover());
+        if let DropState::Dropped(request) = dnd::drop_target(&response, pane.tab().path(), true) {
+            output.drop = Some(request);
+        }
+    }
     output
 }
 
@@ -297,11 +314,14 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
     let cursor_painter = ui.painter().clone();
     let file_color = ui.visuals().text_color();
     let cursor_stroke = Stroke::new(1.0, file_color);
+    // Joining folder paths for every row is only worth it while something is dragged.
+    let dragging = DraggedItems::is_being_dragged(ui.ctx());
+    let folder = tab.path().to_path_buf();
 
     let mut table = TableBuilder::new(ui)
         .striped(true)
         .resizable(true)
-        .sense(Sense::click())
+        .sense(Sense::click_and_drag())
         .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::remainder().at_least(80.0).clip(true))
         .column(Column::initial(72.0).at_least(40.0))
@@ -374,6 +394,28 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
                     clicked = Some((entry_index, select_mode));
                 } else if response.secondary_clicked() && !entry.is_selected() {
                     clicked = Some((entry_index, SelectMode::Replace));
+                }
+                if response.drag_started() {
+                    // Drag the selection if this row is part of it, else just this row.
+                    let paths = if entry.is_selected() {
+                        visible
+                            .iter()
+                            .map(|&index| &entries[index])
+                            .filter(|entry| entry.is_selected())
+                            .map(|entry| folder.join(entry.os_name()))
+                            .collect()
+                    } else {
+                        clicked = Some((entry_index, SelectMode::Replace));
+                        vec![folder.join(entry.os_name())]
+                    };
+                    response.dnd_set_drag_payload(DraggedItems::new(paths));
+                }
+                if dragging && entry.is_dir() {
+                    let target = folder.join(entry.os_name());
+                    if let DropState::Dropped(request) = dnd::drop_target(&response, &target, true)
+                    {
+                        output.drop = Some(request);
+                    }
                 }
                 response.context_menu(|ui| {
                     if let Some(command) = context_menu(ui, entry.is_dir()) {
