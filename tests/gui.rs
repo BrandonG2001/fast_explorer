@@ -14,6 +14,7 @@ use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{Queryable, by};
 use fast_explorer::app::ExplorerApp;
+use fast_explorer::command::Command;
 use fast_explorer::settings::{Settings, Split};
 use tempfile::TempDir;
 
@@ -258,4 +259,55 @@ fn settings_window_opens_with_ctrl_comma() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
     harness.run_steps(2);
     wait_for(&mut harness, "Start folder");
+}
+
+#[test]
+fn shortcuts_can_be_rebound_in_the_editor() {
+    let temp = fixture();
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "a.txt");
+
+    press(&mut harness, Key::F1);
+    wait_for(&mut harness, "Keyboard shortcuts");
+    harness.run_steps(4);
+    // Clicking Refresh's keys records new ones; Escape cancels without closing.
+    harness.get_by_label("Ctrl+R").click();
+    harness.run_steps(2);
+    press(&mut harness, Key::Escape);
+    wait_for(&mut harness, "Ctrl+R");
+
+    harness.get_by_label("Ctrl+R").click();
+    harness.run_steps(2);
+    press(&mut harness, Key::F9);
+    harness.get_by_label("OK").click();
+    harness.run_steps(2);
+    let overrides = &harness.state().settings().key_overrides;
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(overrides[0].command, Command::Refresh);
+    // The toolbar shows the new keys.
+    wait_for(&mut harness, "F9 Refresh");
+}
+
+#[test]
+fn toolbar_buttons_can_be_added() {
+    let temp = fixture();
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "a.txt");
+
+    harness.get_by_label("Layout").click();
+    harness.run_steps(2);
+    harness.get_by_label("Customize toolbar...").click();
+    wait_for(&mut harness, "Show on the toolbar:");
+    // A new window spends its first frames measuring its contents; let the layout
+    // settle before clicking a checkbox by position.
+    harness.run_steps(4);
+    harness.get_by_label("Batch rename").click();
+    harness.run_steps(2);
+    // The window grew by a row, so confirm with Enter rather than chase the OK button.
+    press(&mut harness, Key::Enter);
+    assert_eq!(
+        harness.state().settings().toolbar.last(),
+        Some(&Command::BatchRename)
+    );
+    wait_for(&mut harness, "Ctrl+Shift+R Batch rename");
 }

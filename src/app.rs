@@ -11,8 +11,8 @@ use egui::{Event, Key, Ui};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::clipboard::FileClipboard;
-use crate::command::{Command, consume_shortcut};
-use crate::dialog::{BatchRename, Dialog, DialogOutcome};
+use crate::command::{Command, Keymap};
+use crate::dialog::{BatchRename, Dialog, DialogOutcome, ShortcutEditor};
 use crate::dnd::{self, DropRequest, TabMove};
 use crate::lister::{ListerOutput, ListerStyle, show_lister};
 use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
@@ -143,6 +143,8 @@ struct TypeAhead {
 /// The whole file explorer.
 pub struct ExplorerApp {
     settings: Settings,
+    /// Which keys run which commands (defaults plus `settings.key_overrides`).
+    keymap: Keymap,
     panes: [Pane; 2],
     sidebar: Sidebar,
     /// Refreshes listers when their folders change outside the app.
@@ -220,6 +222,7 @@ impl ExplorerApp {
                 FolderWatcher::new(move || ctx.request_repaint())
             },
             panes,
+            keymap: Keymap::new(&settings.key_overrides),
             settings,
             dialog: None,
             operations: Vec::new(),
@@ -343,6 +346,13 @@ impl ExplorerApp {
             }
             Command::OpenSettings => {
                 self.dialog = Some(Dialog::Settings(self.settings.preferences()));
+            }
+            Command::Shortcuts => {
+                let editor = ShortcutEditor::new(self.settings.key_overrides.clone());
+                self.dialog = Some(Dialog::Shortcuts(Box::new(editor)));
+            }
+            Command::CustomizeToolbar => {
+                self.dialog = Some(Dialog::Toolbar(self.settings.toolbar.clone()));
             }
             Command::CalcSizes => self.calc_sizes(ctx),
             Command::SelectAll => self.active_tab_mut().select_all(true),
@@ -761,7 +771,7 @@ impl ExplorerApp {
 
     /// Shortcuts, cursor movement and find-as-you-type for the active lister.
     fn handle_keyboard(&mut self, ctx: &egui::Context) {
-        if let Some(command) = consume_shortcut(ctx) {
+        if let Some(command) = self.keymap.consume(ctx) {
             return self.execute(command, ctx);
         }
         let (movement, modifiers, typed, time) = ctx.input(|input| {
@@ -829,20 +839,16 @@ impl ExplorerApp {
                     (Command::ToggleHidden, self.settings.show_hidden),
                 ];
                 for (toggle, on) in toggles {
-                    if command_button(ui, toggle, Some(on)) {
+                    if command_button(ui, &self.keymap, toggle, Some(on)) {
                         command = Some(toggle);
                     }
                 }
-                self.layout_menu(ui);
+                if self.layout_menu(ui) {
+                    command = Some(Command::CustomizeToolbar);
+                }
                 ui.separator();
-                for action in [
-                    Command::Search,
-                    Command::Undo,
-                    Command::Refresh,
-                    Command::SwapPanes,
-                    Command::AddFavorite,
-                ] {
-                    if command_button(ui, action, None) {
+                for &action in &self.settings.toolbar {
+                    if command_button(ui, &self.keymap, action, None) {
                         command = Some(action);
                     }
                 }
@@ -867,11 +873,10 @@ impl ExplorerApp {
                 {
                     ui.ctx().set_zoom_factor(1.0);
                 }
-                if command_button(ui, Command::OpenSettings, None) {
-                    command = Some(Command::OpenSettings);
-                }
-                if ui.button("Help").clicked() {
-                    self.dialog = Some(Dialog::Help);
+                for action in [Command::OpenSettings, Command::Shortcuts] {
+                    if command_button(ui, &self.keymap, action, None) {
+                        command = Some(action);
+                    }
                 }
             });
         });
@@ -879,7 +884,12 @@ impl ExplorerApp {
     }
 
     /// The Layout menu: lister split, panel placement, and saved layouts.
-    fn layout_menu(&mut self, ui: &mut Ui) {
+    ///
+    /// # Returns
+    ///
+    /// `true` when "Customize toolbar" was chosen.
+    fn layout_menu(&mut self, ui: &mut Ui) -> bool {
+        let mut customize = false;
         ui.menu_button("Layout", |ui| {
             let settings = &mut self.settings;
             let mut stacked = settings.split == Split::Stacked;
@@ -938,7 +948,13 @@ impl ExplorerApp {
                 self.load_layout(index, ui.ctx());
                 ui.close();
             }
+            ui.separator();
+            customize = ui.button("Customize toolbar...").clicked();
+            if customize {
+                ui.close();
+            }
         });
+        customize
     }
 
     /// Switch to saved layout `index`, reopening the listers on its tabs.
@@ -984,7 +1000,7 @@ impl ExplorerApp {
                     Command::Trash,
                     Command::CalcSizes,
                 ] {
-                    if command_button(ui, action, None) {
+                    if command_button(ui, &self.keymap, action, None) {
                         command = Some(action);
                     }
                 }
@@ -1006,10 +1022,12 @@ impl ExplorerApp {
         let active = self.active_index();
         let folder_color = self.settings.theme.folder_color();
         let columns = &self.settings.columns;
+        let keymap = &self.keymap;
         let style = |index: usize| ListerStyle {
             is_active: index == active,
             folder_color,
             columns,
+            keymap,
         };
         if !self.settings.dual_pane {
             let output = show_lister(ui, &mut self.panes[active], active, style(active));
@@ -1127,7 +1145,11 @@ impl ExplorerApp {
                 self.settings.save_layout(layout);
                 self.set_status(format!("Layout \"{name}\" saved"), false);
             }
-            Dialog::Help => {}
+            Dialog::Shortcuts(editor) => {
+                self.settings.key_overrides = editor.into_overrides();
+                self.keymap = Keymap::new(&self.settings.key_overrides);
+            }
+            Dialog::Toolbar(commands) => self.settings.toolbar = commands,
         }
     }
 }
@@ -1137,8 +1159,10 @@ impl ExplorerApp {
 /// # Returns
 ///
 /// `true` if clicked.
-fn command_button(ui: &mut Ui, command: Command, toggled: Option<bool>) -> bool {
-    let shortcut = command.shortcut().map(|s| ui.ctx().format_shortcut(&s));
+fn command_button(ui: &mut Ui, keymap: &Keymap, command: Command, toggled: Option<bool>) -> bool {
+    let shortcut = keymap
+        .shortcut(command)
+        .map(|s| ui.ctx().format_shortcut(&s));
     let text = match &shortcut {
         Some(keys) if toggled.is_none() => format!("{keys} {}", command.label()),
         _ => command.label().to_owned(),

@@ -90,8 +90,15 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
 | Alt+P | Toggle the preview pane |
+| F1 | Keyboard shortcuts (view and change them) |
 
-The in-app **Help** button lists the same table.
+These are the defaults. Press **F1** (or the **Shortcuts** toolbar button) to change
+them: click a command's keys, press the new combination (Escape cancels), and confirm
+with OK. A combination already used by another command is moved, and the window says
+from which one; **Reset** restores a command's defaults.
+
+The toolbar's command buttons are chosen in **Layout > Customize toolbar...**: tick the
+commands to show, and order them with Left / Right.
 
 ## Project layout
 
@@ -113,7 +120,7 @@ The in-app **Help** button lists the same table.
 | `src/watch.rs` | Live refresh: folder watching and debouncing |
 | `src/batch_rename.rs` | Batch rename: name rules, checks, two-phase apply |
 | `src/clipboard.rs` | File and text clipboard |
-| `src/command.rs` | Command enum and keyboard shortcut table |
+| `src/command.rs` | Command enum, default shortcuts and the customizable keymap |
 | `src/dialog.rs` | Modal dialogs |
 | `src/dnd.rs` | Drag-and-drop targets and copy/move rules |
 | `src/sort.rs` | Natural sort and column sorting |

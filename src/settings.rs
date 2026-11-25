@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::command::{Command, KeyOverride};
 use crate::ops::ConflictPolicy;
 use crate::pane::home_dir;
 use crate::sort::SortColumn;
@@ -15,6 +16,14 @@ pub const MIN_ZOOM: f32 = 0.5;
 pub const MAX_ZOOM: f32 = 3.0;
 /// Range of the text size setting, as a multiple of egui's default sizes.
 pub const TEXT_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.75..=2.0;
+/// The toolbar's command buttons until the user customizes them.
+pub const DEFAULT_TOOLBAR: [Command; 5] = [
+    Command::Search,
+    Command::Undo,
+    Command::Refresh,
+    Command::SwapPanes,
+    Command::AddFavorite,
+];
 
 /// How the two listers are arranged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -114,6 +123,10 @@ pub struct Settings {
     pub preview_place: PreviewPlace,
     /// Layouts the user saved, in menu order.
     pub layouts: Vec<SavedLayout>,
+    /// The user's changes to the default keyboard shortcuts.
+    pub key_overrides: Vec<KeyOverride>,
+    /// The toolbar's command buttons, in order.
+    pub toolbar: Vec<Command>,
 }
 
 /// The user-editable preferences, as shown in the settings window.
@@ -278,6 +291,8 @@ impl Default for Settings {
             sidebar_side: SidebarSide::default(),
             preview_place: PreviewPlace::default(),
             layouts: Vec::new(),
+            key_overrides: Vec::new(),
+            toolbar: DEFAULT_TOOLBAR.to_vec(),
         }
     }
 }

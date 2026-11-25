@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use egui::{Align, Color32, Key, Layout, RichText, Sense, Stroke, TextEdit, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
 
-use crate::command::Command;
+use crate::command::{Command, Keymap};
 use crate::dnd::{self, DraggedItems, DraggedTab, DropRequest, DropState, TabMove};
 use crate::entry::{FileEntry, LinkKind};
 use crate::format::{format_size, path_label};
@@ -46,6 +46,8 @@ pub struct ListerStyle<'a> {
     pub folder_color: Color32,
     /// Visible columns, in order.
     pub columns: &'a [SortColumn],
+    /// Shortcuts shown beside menu entries.
+    pub keymap: &'a Keymap,
 }
 
 /// The table's sizing rule for each column: Name takes the remaining width.
@@ -104,7 +106,7 @@ pub fn show_lister(
             Command::SelectAll,
             Command::Refresh,
         ] {
-            if menu_button(ui, command) {
+            if menu_button(ui, style.keymap, command) {
                 output.command = Some(command);
             }
         }
@@ -547,7 +549,7 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
                     }
                 }
                 response.context_menu(|ui| {
-                    if let Some(command) = context_menu(ui, entry.is_dir()) {
+                    if let Some(command) = context_menu(ui, style.keymap, entry.is_dir()) {
                         output.command = Some(command);
                     }
                 });
@@ -653,9 +655,9 @@ fn column_menu(
 }
 
 /// A menu entry labelled with a command and its shortcut; `true` when clicked.
-fn menu_button(ui: &mut Ui, command: Command) -> bool {
-    let shortcut = command
-        .shortcut()
+fn menu_button(ui: &mut Ui, keymap: &Keymap, command: Command) -> bool {
+    let shortcut = keymap
+        .shortcut(command)
         .map(|shortcut| ui.ctx().format_shortcut(&shortcut))
         .unwrap_or_default();
     let clicked = ui
@@ -677,7 +679,7 @@ fn cell_text(ui: &mut Ui, text: &str, color: Color32) {
 }
 
 /// The right-click menu for rows.
-fn context_menu(ui: &mut Ui, is_dir: bool) -> Option<Command> {
+fn context_menu(ui: &mut Ui, keymap: &Keymap, is_dir: bool) -> Option<Command> {
     let mut commands = vec![Command::Open];
     if is_dir {
         commands.push(Command::OpenInOtherPane);
@@ -698,7 +700,7 @@ fn context_menu(ui: &mut Ui, is_dir: bool) -> Option<Command> {
     }
     commands
         .into_iter()
-        .find(|&command| menu_button(ui, command))
+        .find(|&command| menu_button(ui, keymap, command))
 }
 
 /// "N items | M selected (size)" plus loading state.

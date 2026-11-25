@@ -35,6 +35,12 @@ All notable changes to this project are documented here. The format follows
   engine), shipped with every package (pinned release, SHA-256 verified, with all of
   its component licenses in `licenses/pdfium`).
 - Windows packages include the Everything SDK DLL (MIT licensed, signed by voidtools).
+- Custom keyboard shortcuts: the Help window (now F1, "Shortcuts") lists every
+  command and lets you record new keys, remove them, or reset to the defaults. Taking
+  a combination from another command moves it and says so. Menus, buttons and the
+  list all show the current keys, and changes are saved with the settings.
+- Custom toolbar: Layout > Customize toolbar chooses which command buttons the
+  toolbar shows and in what order.
 
 ### Fixed
 
@@ -45,6 +51,9 @@ All notable changes to this project are documented here. The format follows
   unnamed combo box); it is now labelled "Theme".
 
 ### Changed
+
+- Shortcuts are matched most-modifiers-first, so a Shift or Ctrl+Shift combination
+  can never be shadowed by the same key without Shift, whatever the user binds.
 
 - The sort performance budget allows 250 ms on CI (still 150 ms locally): GitHub's
   shared Windows runners measured identical code at 63-158 ms, which could block a
