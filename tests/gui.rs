@@ -386,7 +386,7 @@ fn thumbnails_view_toggles_with_alt_t() {
 }
 
 #[test]
-fn arrow_keys_move_by_row_and_tile_in_the_thumbnail_grid() {
+fn arrow_keys_move_by_row_in_the_thumbnail_grid() {
     let (temp, mut harness) = start_thumbnails();
     wait_for(&mut harness, "photo.png");
     harness.run_steps(4);
@@ -395,10 +395,16 @@ fn arrow_keys_move_by_row_and_tile_in_the_thumbnail_grid() {
     press(&mut harness, Key::ArrowDown);
     press(&mut harness, Key::Enter);
     assert_eq!(harness.state().active_folder(), temp.path().join("c_dir"));
+}
 
-    // Right moves one tile: a_dir -> b_dir.
-    press(&mut harness, Key::Backspace);
+#[test]
+fn arrow_keys_move_by_tile_sideways_in_the_thumbnail_grid() {
+    // A fresh start: going back up would restore focus to c_dir once the listing
+    // reloads, racing the key presses below on slow machines.
+    let (temp, mut harness) = start_thumbnails();
     wait_for(&mut harness, "photo.png");
+    harness.run_steps(4);
+    // Right moves one tile: a_dir -> b_dir.
     press(&mut harness, Key::Home);
     press(&mut harness, Key::ArrowRight);
     press(&mut harness, Key::Enter);
