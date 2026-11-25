@@ -9,11 +9,13 @@
 mod support;
 
 use std::hint::black_box;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use fast_explorer::entry::list_directory;
 use fast_explorer::ops::tree_totals;
+use fast_explorer::search::{Matcher, Scope, built_in_search};
 use fast_explorer::sort::{SortColumn, SortSpec, natural_cmp, sort_entries};
 
 /// Reading a large folder: the cost behind every navigation.
@@ -112,6 +114,27 @@ fn bench_folder_sizes(c: &mut Criterion) {
     group.finish();
 }
 
+/// The built-in search (used on Linux, and on Windows without Everything) over a
+/// tree of 100 folders and 10,000 files.
+fn bench_search(c: &mut Criterion) {
+    let tree = support::nested_tree();
+    let scope = Scope::Folder(tree.path().to_path_buf());
+    let matcher = Matcher::new("file_1");
+    let mut group = c.benchmark_group("search");
+    group.throughput(Throughput::Elements(
+        (support::TREE_DIRS * support::TREE_FILES_PER_DIR) as u64,
+    ));
+    group.bench_function("built_in_10k_files", |b| {
+        b.iter(|| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            built_in_search(&matcher, &scope, &sender, &AtomicBool::new(false));
+            drop(sender);
+            black_box(receiver.iter().map(|batch| batch.len()).sum::<usize>())
+        });
+    });
+    group.finish();
+}
+
 /// Copying many small files through the background operation path.
 fn bench_copy(c: &mut Criterion) {
     let source = support::copy_source();
@@ -137,6 +160,7 @@ criterion_group!(
     bench_natural_cmp,
     bench_filter,
     bench_folder_sizes,
+    bench_search,
     bench_copy
 );
 criterion_main!(benches);

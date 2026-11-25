@@ -156,6 +156,7 @@ cargo test --release --test performance -- --ignored --test-threads=1 --nocaptur
 | Sort 100,000 entries | 12 ms | 150 ms (250 ms on CI) |
 | One quick-filter keystroke over 20,000 entries | 0.37 ms | 16 ms (one 60 Hz frame) |
 | Folder sizes for 100 folders / 10,000 files | 1.06 ms (26 ms in v0.1.0) | 250 ms |
+| Built-in search over 10,000 files | 1.3 ms | 250 ms |
 | Copy 1,000 small files | 462 ms | 3 s |
 
 Measured on Windows 11, Intel i5-13600K (14 cores / 20 threads), NVMe SSD, release build. Budgets leave

@@ -275,8 +275,16 @@ fn roots(scope: &Scope) -> Vec<PathBuf> {
     }
 }
 
-/// Walk `scope` in parallel, sending matching items in one batch per folder.
-fn built_in_search(
+/// The built-in engine: walk `scope` in parallel, sending matching items in one batch
+/// per folder, until done, cancelled, or [`MAX_RESULTS`] are found.
+///
+/// # Arguments
+///
+/// * `matcher` - Which names match.
+/// * `scope` - Where to search.
+/// * `sender` - Receives batches of hits.
+/// * `cancelled` - Checked before each folder; set it to stop early.
+pub fn built_in_search(
     matcher: &Matcher,
     scope: &Scope,
     sender: &Sender<Vec<SearchHit>>,
