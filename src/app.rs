@@ -18,7 +18,7 @@ use crate::lister::{ListerOutput, ListerStyle, show_lister};
 use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
 use crate::pane::{Pane, SelectMode, Tab};
 use crate::preview::Preview;
-use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings};
+use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings, apply_text_scale};
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::sort::SortColumn;
 use crate::theme::Theme;
@@ -88,15 +88,21 @@ impl ExplorerApp {
             settings.columns.insert(0, SortColumn::Name);
         }
         settings.theme.apply(ctx);
+        apply_text_scale(ctx, settings.text_scale);
         ctx.set_zoom_factor(settings.zoom.clamp(MIN_ZOOM, MAX_ZOOM));
         // `[0, 1].map(..)` builds a fixed-size array `[Pane; 2]` without a Vec.
+        // A configured start folder replaces the last session's tabs.
+        let start = settings
+            .start_folder
+            .clone()
+            .filter(|folder| folder.is_dir())
+            .map(|folder| [vec![folder.clone()], vec![folder]]);
         let panes = [0, 1].map(|index| {
-            Pane::new(
-                &settings.tabs[index],
-                settings.active_tabs[index],
-                settings.show_hidden,
-                ctx,
-            )
+            let (tabs, active) = match &start {
+                Some(start) => (&start[index], 0),
+                None => (&settings.tabs[index], settings.active_tabs[index]),
+            };
+            Pane::new(tabs, active, settings.show_hidden, ctx)
         });
         let (size_sender, size_receiver) = mpsc::channel();
         Self {
@@ -197,12 +203,19 @@ impl ExplorerApp {
             }
             Command::Trash | Command::Delete => {
                 let sources = self.targets();
-                if !sources.is_empty() {
-                    self.dialog = Some(Dialog::Delete {
-                        sources,
-                        permanent: command == Command::Delete,
-                    });
+                let permanent = command == Command::Delete;
+                if sources.is_empty() {
+                    return;
                 }
+                // Permanent deletes always ask; trashing asks unless turned off.
+                if permanent || self.settings.confirm_trash {
+                    self.dialog = Some(Dialog::Delete { sources, permanent });
+                } else {
+                    self.spawn_operation(Operation::Delete { sources, permanent }, ctx);
+                }
+            }
+            Command::OpenSettings => {
+                self.dialog = Some(Dialog::Settings(self.settings.preferences()));
             }
             Command::CalcSizes => self.calc_sizes(ctx),
             Command::SelectAll => self.active_tab_mut().select_all(true),
@@ -686,6 +699,9 @@ impl ExplorerApp {
                 {
                     ui.ctx().set_zoom_factor(1.0);
                 }
+                if command_button(ui, Command::OpenSettings, None) {
+                    command = Some(Command::OpenSettings);
+                }
                 if ui.button("Help").clicked() {
                     self.dialog = Some(Dialog::Help);
                 }
@@ -830,6 +846,14 @@ impl ExplorerApp {
                 Ok(_) => self.active_tab_mut().refresh_and_focus(name.trim(), ctx),
                 Err(error) => self.set_status(error.to_string(), true),
             },
+            Dialog::Settings(preferences) => {
+                let theme = preferences.theme;
+                if let Err(message) = self.settings.apply_preferences(preferences) {
+                    self.set_status(message, true);
+                }
+                theme.apply(ctx);
+                apply_text_scale(ctx, self.settings.text_scale);
+            }
             Dialog::Help => {}
         }
     }

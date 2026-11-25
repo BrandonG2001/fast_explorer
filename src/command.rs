@@ -78,6 +78,8 @@ pub enum Command {
     ClipboardPaste,
     /// Clear the quick filter.
     ClearFilter,
+    /// Open the settings window.
+    OpenSettings,
 }
 
 impl Command {
@@ -119,6 +121,7 @@ impl Command {
             Self::ClipboardCut => "Cut to clipboard",
             Self::ClipboardPaste => "Paste",
             Self::ClearFilter => "Clear filter",
+            Self::OpenSettings => "Settings",
         }
     }
 
@@ -183,6 +186,7 @@ pub const SHORTCUTS: &[(KeyboardShortcut, Command)] = &[
     (key(CTRL, Key::X), Command::ClipboardCut),
     (key(CTRL, Key::V), Command::ClipboardPaste),
     (key(NONE, Key::Escape), Command::ClearFilter),
+    (key(CTRL, Key::Comma), Command::OpenSettings),
 ];
 
 /// Consume the first shortcut pressed this frame and return its command.

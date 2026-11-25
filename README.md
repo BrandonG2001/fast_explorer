@@ -29,6 +29,8 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
   keep both (`name (2).txt`), overwrite / merge, or skip.
 - **Undo** (Ctrl+Z) for moves and renames.
 - **Get sizes** (Ctrl+G) calculates folder sizes in parallel.
+- **Settings window** (Ctrl+,): theme, conflict policy, trash confirmation, start
+  folder, text size.
 - **Themes**: Dark (default), Light, Dark Blue and Gray.
 - **Zoom** with Ctrl+mouse wheel or Ctrl +/-.
 - Session (tabs, theme, zoom, favorites, layout) is restored on the next start.
@@ -74,6 +76,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+D | Add current folder to favorites |
 | Ctrl+Shift+C | Copy selected paths |
 | Ctrl+Z | Undo the last move or rename |
+| Ctrl+, | Settings |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste files via the system clipboard |
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |

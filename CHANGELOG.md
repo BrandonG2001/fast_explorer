@@ -35,6 +35,9 @@ All notable changes to this project are documented here. The format follows
   them left or right; new Created and Attributes columns (Windows attribute letters,
   Unix permissions), both sortable. The layout is saved and shared by both listers.
 - Drag tabs to reorder them, or onto the other lister's tab strip to move them there.
+- Settings window (Ctrl+, or the toolbar): theme, default conflict policy, whether to
+  confirm moving items to the trash (permanent deletes always ask), a start folder
+  that replaces session restore, and text size independent of zoom.
 
 ### Changed
 
