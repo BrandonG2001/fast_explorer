@@ -9,9 +9,10 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{Queryable, by};
 use fast_explorer::app::ExplorerApp;
 use fast_explorer::settings::Settings;
 use tempfile::TempDir;
@@ -183,6 +184,38 @@ fn search_finds_nested_files_and_reveals_them() {
         harness.step();
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn batch_rename_replaces_text_in_selected_names() {
+    let temp = fixture();
+    fs::write(temp.path().join("b.txt"), b"x").expect("write second file");
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "b.txt");
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(2);
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::R);
+    harness.run_steps(2);
+    wait_for(&mut harness, "Rename 3 item(s)");
+
+    harness
+        .get(by().label("Find").role(Role::TextInput))
+        .focus();
+    type_text(&mut harness, ".txt");
+    harness
+        .get(by().label("Replace with").role(Role::TextInput))
+        .focus();
+    type_text(&mut harness, ".md");
+    harness.get_by_label("OK").click();
+
+    let renamed = temp.path().join("a.md");
+    wait_until(&mut harness, "files renamed", || renamed.exists());
+    assert!(temp.path().join("b.md").exists());
+    assert!(
+        temp.path().join("sub").is_dir(),
+        "names without a match are untouched"
+    );
 }
 
 #[test]

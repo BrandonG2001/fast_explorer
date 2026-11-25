@@ -140,6 +140,21 @@ impl UndoEntry {
         }
     }
 
+    /// An undo entry for a batch rename.
+    ///
+    /// # Arguments
+    ///
+    /// * `renamed` - `(original path, new path)` for each renamed item.
+    pub fn renames(renamed: Vec<(PathBuf, PathBuf)>) -> Self {
+        Self {
+            label: format!("rename of {} item(s)", renamed.len()),
+            items: renamed
+                .into_iter()
+                .map(|(original, current)| MovedItem { original, current })
+                .collect(),
+        }
+    }
+
     /// What will be undone, e.g. "move of 3 item(s)".
     pub fn label(&self) -> &str {
         &self.label

@@ -12,7 +12,7 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::clipboard::FileClipboard;
 use crate::command::{Command, consume_shortcut};
-use crate::dialog::{Dialog, DialogOutcome};
+use crate::dialog::{BatchRename, Dialog, DialogOutcome};
 use crate::dnd::{self, DropRequest, TabMove};
 use crate::lister::{ListerOutput, ListerStyle, show_lister};
 use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
@@ -234,6 +234,18 @@ impl ExplorerApp {
                 }
             }
             Command::Search => self.search_panel.toggle(),
+            Command::BatchRename => {
+                let tab = self.active_tab();
+                let originals: Vec<std::ffi::OsString> = self
+                    .targets()
+                    .iter()
+                    .filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string))
+                    .collect();
+                if !originals.is_empty() {
+                    let rename = BatchRename::new(tab.path().to_path_buf(), originals);
+                    self.dialog = Some(Dialog::BatchRename(Box::new(rename)));
+                }
+            }
             Command::OpenSettings => {
                 self.dialog = Some(Dialog::Settings(self.settings.preferences()));
             }
@@ -459,6 +471,26 @@ impl ExplorerApp {
                 self.panes[pane]
                     .tab_mut()
                     .refresh_and_focus(name.trim(), ctx);
+            }
+            Err(error) => self.set_status(error.to_string(), true),
+        }
+    }
+
+    /// Rename many items at once; reopen the dialog if any name has a problem.
+    fn apply_batch_rename(&mut self, rename: BatchRename, ctx: &egui::Context) {
+        let proposed = rename.proposed();
+        let problems = crate::batch_rename::check(&rename.dir, &rename.originals, &proposed);
+        if problems.iter().any(Option::is_some) {
+            self.set_status("Some new names need fixing first", true);
+            self.dialog = Some(Dialog::BatchRename(Box::new(rename)));
+            return;
+        }
+        match crate::batch_rename::apply(&rename.dir, &rename.originals, &proposed) {
+            Ok(renamed) if renamed.is_empty() => self.set_status("No names changed", false),
+            Ok(renamed) => {
+                self.set_status(format!("Renamed {} item(s)", renamed.len()), false);
+                self.remember_undo(UndoEntry::renames(renamed));
+                self.active_tab_mut().refresh(ctx);
             }
             Err(error) => self.set_status(error.to_string(), true),
         }
@@ -886,6 +918,7 @@ impl ExplorerApp {
                 theme.apply(ctx);
                 apply_text_scale(ctx, self.settings.text_scale);
             }
+            Dialog::BatchRename(rename) => self.apply_batch_rename(*rename, ctx),
             Dialog::Help => {}
         }
     }

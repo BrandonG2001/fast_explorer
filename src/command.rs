@@ -82,6 +82,8 @@ pub enum Command {
     OpenSettings,
     /// Show or hide the search panel.
     Search,
+    /// Rename the selection with find/replace or a template.
+    BatchRename,
 }
 
 impl Command {
@@ -125,6 +127,7 @@ impl Command {
             Self::ClearFilter => "Clear filter",
             Self::OpenSettings => "Settings",
             Self::Search => "Search",
+            Self::BatchRename => "Batch rename",
         }
     }
 
@@ -156,6 +159,7 @@ pub const SHORTCUTS: &[(KeyboardShortcut, Command)] = &[
     (key(Modifiers::ALT, Key::ArrowUp), Command::GoUp),
     (key(Modifiers::ALT, Key::ArrowLeft), Command::Back),
     (key(Modifiers::ALT, Key::ArrowRight), Command::Forward),
+    (key(CTRL_SHIFT, Key::R), Command::BatchRename),
     (key(CTRL, Key::R), Command::Refresh),
     (key(NONE, Key::F2), Command::Rename),
     (key(NONE, Key::F5), Command::Copy),

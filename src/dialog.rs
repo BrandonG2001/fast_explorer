@@ -1,10 +1,13 @@
 //! Modal dialogs: copy/move, conflicts, delete confirmation, new folder and help.
 
+use std::borrow::Cow;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use egui::{Key, TextEdit, Ui};
 
+use crate::batch_rename::{Rule, check, new_names};
 use crate::command::SHORTCUTS;
 use crate::format::{format_size, format_time, path_label};
 use crate::ops::{ConflictPolicy, ConflictQuestion, Resolution, TransferKind};
@@ -13,6 +16,81 @@ use crate::theme::Theme;
 
 /// Maximum number of item names listed in confirmation dialogs.
 const MAX_LISTED: usize = 8;
+/// Rows shown in the batch-rename preview (all items are still checked and renamed).
+const MAX_PREVIEW: usize = 200;
+
+/// The batch-rename dialog's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchRename {
+    /// Folder containing the items.
+    pub dir: PathBuf,
+    /// Current names, in lister order.
+    pub originals: Vec<OsString>,
+    /// Use the template instead of find and replace.
+    pub use_template: bool,
+    /// Text to find.
+    pub find: String,
+    /// Replacement text.
+    pub replace: String,
+    /// Whether find is case-sensitive.
+    pub match_case: bool,
+    /// Template such as `[S]_[N].[E]`.
+    pub pattern: String,
+    /// First number for `[N]`.
+    pub start: u64,
+    /// Minimum digits for `[N]`.
+    pub digits: usize,
+}
+
+impl BatchRename {
+    /// A dialog for renaming `originals` in `dir`.
+    ///
+    /// # Arguments
+    ///
+    /// * `dir` - Folder containing the items.
+    /// * `originals` - Current names, in the order they will be numbered.
+    pub fn new(dir: PathBuf, originals: Vec<OsString>) -> Self {
+        Self {
+            dir,
+            originals,
+            use_template: false,
+            find: String::new(),
+            replace: String::new(),
+            match_case: false,
+            pattern: "[S]_[N].[E]".to_owned(),
+            start: 1,
+            digits: 2,
+        }
+    }
+
+    /// The rule the current settings describe.
+    pub fn rule(&self) -> Rule {
+        if self.use_template {
+            Rule::Template {
+                pattern: self.pattern.clone(),
+                start: self.start,
+                digits: self.digits,
+            }
+        } else {
+            Rule::Replace {
+                find: self.find.clone(),
+                replace: self.replace.clone(),
+                match_case: self.match_case,
+            }
+        }
+    }
+
+    /// The proposed new names, one per original.
+    pub fn proposed(&self) -> Vec<String> {
+        let names: Vec<Cow<'_, str>> = self
+            .originals
+            .iter()
+            .map(|name| name.to_string_lossy())
+            .collect();
+        let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+        new_names(&names, &self.rule())
+    }
+}
 
 /// A dialog awaiting the user's answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +139,8 @@ pub enum Dialog {
     },
     /// The settings window.
     Settings(Preferences),
+    /// Rename many items at once.
+    BatchRename(Box<BatchRename>),
     /// Keyboard shortcut reference.
     Help,
 }
@@ -110,6 +190,7 @@ impl Dialog {
             Self::Conflict { merge: true, .. } => "Folder already exists".to_owned(),
             Self::Conflict { merge: false, .. } => "File already exists".to_owned(),
             Self::Settings(_) => "Settings".to_owned(),
+            Self::BatchRename(rename) => format!("Rename {} item(s)", rename.originals.len()),
             Self::Help => "Keyboard shortcuts".to_owned(),
         }
     }
@@ -230,9 +311,94 @@ impl Dialog {
                 ui.checkbox(apply_to_all, "Apply to all remaining conflicts");
             }
             Self::Settings(preferences) => settings_grid(ui, preferences),
+            Self::BatchRename(rename) => batch_rename_form(ui, rename),
             Self::Help => help_grid(ui),
         }
     }
+}
+
+/// A text box announced (and found by tests) under the visible label `label`.
+fn labelled_text_edit(ui: &mut Ui, label: &str, text: &mut String) -> egui::Response {
+    let label = ui.label(label);
+    ui.add(TextEdit::singleline(text).desired_width(220.0))
+        .labelled_by(label.id)
+}
+
+/// The batch-rename form and its live preview.
+fn batch_rename_form(ui: &mut Ui, rename: &mut BatchRename) {
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut rename.use_template, false, "Find and replace");
+        ui.radio_value(&mut rename.use_template, true, "Template");
+    });
+    egui::Grid::new("batch_rename")
+        .num_columns(2)
+        .show(ui, |ui| {
+            if rename.use_template {
+                labelled_text_edit(ui, "Template", &mut rename.pattern);
+                ui.end_row();
+                ui.label("Start at");
+                ui.add(egui::DragValue::new(&mut rename.start));
+                ui.end_row();
+                ui.label("Digits");
+                ui.add(egui::DragValue::new(&mut rename.digits).range(1..=9));
+                ui.end_row();
+                ui.weak("Tokens");
+                ui.weak("[N] number, [S] name, [E] extension, [F] full name");
+            } else {
+                let find = labelled_text_edit(ui, "Find", &mut rename.find);
+                if ui.memory(|memory| memory.focused().is_none()) {
+                    find.request_focus();
+                }
+                ui.end_row();
+                labelled_text_edit(ui, "Replace with", &mut rename.replace);
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut rename.match_case, "Match case");
+            }
+            ui.end_row();
+        });
+    ui.separator();
+    let proposed = rename.proposed();
+    let problems = check(&rename.dir, &rename.originals, &proposed);
+    let count = problems.iter().flatten().count();
+    if count > 0 {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("{count} name(s) need fixing before renaming"),
+        );
+    }
+    egui::ScrollArea::vertical()
+        .max_height(260.0)
+        .show(ui, |ui| {
+            egui::Grid::new("batch_rename_preview")
+                .striped(true)
+                .show(ui, |ui| {
+                    for ((original, new), problem) in rename
+                        .originals
+                        .iter()
+                        .zip(&proposed)
+                        .zip(&problems)
+                        .take(MAX_PREVIEW)
+                    {
+                        ui.label(original.to_string_lossy());
+                        ui.weak("->");
+                        match problem {
+                            Some(problem) => ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                format!("{new}  ({})", problem.label()),
+                            ),
+                            None => ui.label(new.as_str()),
+                        };
+                        ui.end_row();
+                    }
+                });
+            if rename.originals.len() > MAX_PREVIEW {
+                ui.weak(format!(
+                    "... and {} more",
+                    rename.originals.len() - MAX_PREVIEW
+                ));
+            }
+        });
 }
 
 /// The settings window's form.

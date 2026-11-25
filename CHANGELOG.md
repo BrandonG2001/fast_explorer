@@ -19,6 +19,11 @@ All notable changes to this project are documented here. The format follows
   Results stream in, are capped at 10,000, and clicking one reveals it in the lister.
 - "Get sizes" takes folder sizes from Everything's index when Everything has
   "Index folder size" enabled, falling back to measuring.
+- Batch rename (Ctrl+Shift+R, or the row menu) for the selection: find and replace
+  (optionally case-sensitive) or a template with `[N]` counter, `[S]` name, `[E]`
+  extension and `[F]` full name. A live preview flags invalid, duplicate and
+  already-taken names; renaming goes through temporary names so swaps work, rolls
+  back on failure, and is undone with one Ctrl+Z.
 - Windows packages include the Everything SDK DLL (MIT licensed, signed by voidtools).
 
 ### Fixed

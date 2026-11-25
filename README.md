@@ -19,6 +19,8 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
 - **Search** (Ctrl+Shift+F): words or wildcards, in the current folder tree or
   everywhere; uses Everything on Windows when it is running, otherwise a built-in
   parallel search.
+- **Batch rename** (Ctrl+Shift+R): find/replace or numbered templates, with a
+  live preview.
 - **Live refresh**: listers update by themselves when files change outside the app.
 - **Quick filter** (Ctrl+F) that narrows the listing as you type.
 - **Find-as-you-type**: type letters in a lister to jump to the first matching name.
@@ -81,6 +83,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+Z | Undo the last move or rename |
 | Ctrl+, | Settings |
 | Ctrl+Shift+F | Search |
+| Ctrl+Shift+R | Batch rename |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste files via the system clipboard |
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
@@ -105,6 +108,7 @@ The in-app **Help** button lists the same table.
 | `src/ops.rs` | Copy/move/delete/rename/new folder and folder sizes |
 | `src/sidebar.rs` | Favorites and the lazy folder tree |
 | `src/watch.rs` | Live refresh: folder watching and debouncing |
+| `src/batch_rename.rs` | Batch rename: name rules, checks, two-phase apply |
 | `src/clipboard.rs` | File and text clipboard |
 | `src/command.rs` | Command enum and keyboard shortcut table |
 | `src/dialog.rs` | Modal dialogs |

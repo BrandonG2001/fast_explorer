@@ -688,6 +688,7 @@ fn context_menu(ui: &mut Ui, is_dir: bool) -> Option<Command> {
         Command::Copy,
         Command::Move,
         Command::Rename,
+        Command::BatchRename,
         Command::Trash,
         Command::Delete,
         Command::CopyPath,
