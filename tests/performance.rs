@@ -19,6 +19,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
+use fast_explorer::archive;
 use fast_explorer::ops::tree_totals;
 use fast_explorer::preview::decode_thumbnail;
 use fast_explorer::search::{Matcher, Scope, built_in_search};
@@ -79,6 +80,9 @@ const SEARCH_BUDGET: Budget = Budget::everywhere(Duration::from_millis(250));
 /// One thumbnail of a 12-megapixel JPEG (measured 18 ms, down from 37 ms decoding at
 /// full size). Each decoding thread fills a screen of photo tiles at this rate.
 const THUMBNAIL_BUDGET: Budget = Budget::everywhere(Duration::from_millis(100));
+/// Opening a 20,000-file zip (measured 15 ms; only its table of contents is read).
+/// It matches the open-folder budget: entering an archive feels like opening a folder.
+const OPEN_ARCHIVE_BUDGET: Budget = Budget::everywhere(Duration::from_millis(150));
 /// Copying 1,000 small files (measured 0.42 s; antivirus scanning adds variance).
 const COPY_BUDGET: Budget = Budget::everywhere(Duration::from_secs(3));
 
@@ -196,6 +200,18 @@ fn built_in_search_is_quick() {
         std::hint::black_box(receiver.iter().count());
     });
     assert_within("searching a 10k-file tree", measured, SEARCH_BUDGET);
+}
+
+#[test]
+#[ignore = "release-only performance budget"]
+fn opening_a_large_zip_is_quick() {
+    let (_dir, path) = support::big_zip();
+    let place = archive::locate(&path).expect("an archive");
+    let measured = best_of(|| {
+        let entries = archive::list(&place).expect("list the archive");
+        std::hint::black_box(entries);
+    });
+    assert_within("opening a 20k-file zip", measured, OPEN_ARCHIVE_BUDGET);
 }
 
 #[test]

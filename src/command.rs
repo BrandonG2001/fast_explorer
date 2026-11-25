@@ -142,6 +142,22 @@ impl Command {
         Self::CustomizeToolbar,
     ];
 
+    /// Whether the command changes the active folder's contents, which is refused
+    /// inside an archive (browsed read-only).
+    pub fn changes_folder(self) -> bool {
+        matches!(
+            self,
+            Self::Move
+                | Self::Rename
+                | Self::NewFolder
+                | Self::Trash
+                | Self::Delete
+                | Self::BatchRename
+                | Self::ClipboardCut
+                | Self::ClipboardPaste
+        )
+    }
+
     /// Short label for buttons and menus.
     pub fn label(self) -> &'static str {
         match self {

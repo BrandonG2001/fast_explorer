@@ -7,7 +7,7 @@
 #![allow(dead_code)]
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,41 @@ pub const TREE_FILES_PER_DIR: usize = 100;
 pub const COPY_FILES: usize = 1_000;
 /// Width and height of the photo fixture: 12 megapixels, a typical camera photo.
 pub const PHOTO_SIZE: (u32, u32) = (4_000, 3_000);
+
+/// Write a zip at `path` holding `files` (name, contents), deflate-compressed.
+pub fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
+    use std::io::Write;
+    let mut writer = zip::ZipWriter::new(File::create(path).expect("create zip"));
+    for (name, contents) in files {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .expect("start zip member");
+        writer.write_all(contents).expect("write zip member");
+    }
+    writer.finish().expect("finish zip");
+}
+
+/// A zip of [`FLAT_FILES`] empty files: most at its root, every twentieth in one of
+/// [`TREE_DIRS`] folders, like a large photo or source archive.
+pub fn big_zip() -> (TempDir, PathBuf) {
+    use std::io::BufWriter;
+    let temp = tempfile::tempdir().expect("create temp dir");
+    let path = temp.path().join("big.zip");
+    let file = BufWriter::new(File::create(&path).expect("create zip"));
+    let mut writer = zip::ZipWriter::new(file);
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for index in 0..FLAT_FILES {
+        let name = if index % 20 == 0 {
+            format!("folder_{}/{}", index % TREE_DIRS, file_name(index))
+        } else {
+            file_name(index)
+        };
+        writer.start_file(name, stored).expect("start zip member");
+    }
+    writer.finish().expect("finish zip");
+    (temp, path)
+}
 
 /// Realistic, varied name for file number `index`: mixed case, embedded numbers
 /// (so natural sorting has work to do) and several extensions.

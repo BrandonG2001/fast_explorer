@@ -13,6 +13,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
+use fast_explorer::archive;
 use fast_explorer::entry::list_directory;
 use fast_explorer::ops::tree_totals;
 use fast_explorer::preview::decode_thumbnail;
@@ -148,6 +149,15 @@ fn bench_thumbnail(c: &mut Criterion) {
     group.finish();
 }
 
+/// Listing the root of a 20,000-file zip from its central directory.
+fn bench_archive_listing(c: &mut Criterion) {
+    let (_dir, path) = support::big_zip();
+    let place = archive::locate(&path).expect("an archive");
+    c.bench_function("archive/list_20k_zip", |b| {
+        b.iter(|| black_box(archive::list(&place).expect("list the archive")));
+    });
+}
+
 /// Copying many small files through the background operation path.
 fn bench_copy(c: &mut Criterion) {
     let source = support::copy_source();
@@ -175,6 +185,7 @@ criterion_group!(
     bench_folder_sizes,
     bench_search,
     bench_thumbnail,
+    bench_archive_listing,
     bench_copy
 );
 criterion_main!(benches);

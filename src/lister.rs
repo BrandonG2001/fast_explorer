@@ -9,6 +9,7 @@ use egui::{
 };
 use egui_extras::{Column, TableBuilder};
 
+use crate::archive;
 use crate::command::{Command, Keymap};
 use crate::dnd::{self, DraggedItems, DraggedTab, DropRequest, DropState, TabMove};
 use crate::entry::{FileEntry, LinkKind};
@@ -281,7 +282,7 @@ fn path_bar(ui: &mut Ui, pane: &mut Pane, output: &mut ListerOutput) {
             let target = PathBuf::from(text.trim());
             pane.path_edit = None;
             if submitted {
-                if target.is_dir() {
+                if archive::is_browsable(&target) {
                     pane.tab_mut().navigate(target, ui.ctx());
                 } else {
                     output.error = Some(format!("Not a folder: {}", target.display()));

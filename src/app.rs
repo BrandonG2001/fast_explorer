@@ -3,6 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,10 +11,12 @@ use std::time::{Duration, Instant};
 use egui::{Event, Key, Ui};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
+use crate::archive::{self, ExtractedFiles};
 use crate::clipboard::FileClipboard;
 use crate::command::{Command, Keymap};
 use crate::dialog::{BatchRename, Dialog, DialogOutcome, ShortcutEditor};
 use crate::dnd::{self, DropRequest, TabMove};
+use crate::error::FsError;
 use crate::lister::{ListerOutput, ListerStyle, show_lister};
 use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
 use crate::pane::{Pane, SelectMode, Tab};
@@ -166,6 +169,12 @@ pub struct ExplorerApp {
     undo: VecDeque<UndoEntry>,
     size_sender: Sender<SizeUpdate>,
     size_receiver: Receiver<SizeUpdate>,
+    /// Files opened from archives are extracted here; shared with the threads
+    /// that extract them, and removed when the last of those finishes.
+    extracted: Arc<ExtractedFiles>,
+    /// Errors from background work that only needs reporting (opening from archives).
+    failure_sender: Sender<String>,
+    failures: Receiver<String>,
     status: Option<Status>,
     type_ahead: TypeAhead,
 }
@@ -204,7 +213,7 @@ impl ExplorerApp {
         let start = settings
             .start_folder
             .clone()
-            .filter(|folder| folder.is_dir())
+            .filter(|folder| archive::is_browsable(folder))
             .map(|folder| [vec![folder.clone()], vec![folder]]);
         let panes = [0, 1].map(|index| {
             let (tabs, active) = match &start {
@@ -214,6 +223,7 @@ impl ExplorerApp {
             Pane::new(tabs, active, settings.show_hidden, ctx)
         });
         let (size_sender, size_receiver) = mpsc::channel();
+        let (failure_sender, failures) = mpsc::channel();
         Self {
             sidebar: Sidebar::new(ctx),
             preview: Preview::new(ctx),
@@ -235,6 +245,9 @@ impl ExplorerApp {
             undo: VecDeque::new(),
             size_sender,
             size_receiver,
+            extracted: Arc::new(ExtractedFiles::new()),
+            failure_sender,
+            failures,
             status: None,
             type_ahead: TypeAhead::default(),
         }
@@ -299,6 +312,12 @@ impl ExplorerApp {
     fn execute(&mut self, command: Command, ctx: &egui::Context) {
         let active = self.active_index();
         let show_hidden = self.settings.show_hidden;
+        if command.changes_folder() && archive::locate(self.active_tab().path()).is_some() {
+            return self.set_status(
+                "Archives are read-only: copy items out to change them",
+                true,
+            );
+        }
         match command {
             Command::Open => self.open_cursor(ctx),
             Command::OpenInOtherPane => {
@@ -459,15 +478,32 @@ impl ExplorerApp {
         }
     }
 
-    /// Enter the cursor folder, or open the cursor file with its default application.
+    /// Enter the cursor folder or archive, or open the cursor file with its default
+    /// application (extracting it first when it is inside an archive).
     fn open_cursor(&mut self, ctx: &egui::Context) {
         let tab = self.active_tab();
         let Some(entry) = tab.cursor_entry() else {
             return;
         };
         let path = tab.path().join(entry.os_name());
-        if entry.is_dir() {
+        // `is_file` keeps an archive inside an archive opening with its own program.
+        if entry.is_dir() || (archive::is_archive(&path) && path.is_file()) {
             self.active_tab_mut().navigate(path, ctx);
+        } else if let Some(place) = archive::locate(&path) {
+            self.set_status(format!("Extracting {} to open it", entry.name()), false);
+            let extracted = Arc::clone(&self.extracted);
+            let failures = self.failure_sender.clone();
+            let ctx = ctx.clone();
+            thread::spawn(move || {
+                let opened = extracted.extract(&place).and_then(|file| {
+                    open::that_detached(&file).map_err(FsError::io("open", &file))
+                });
+                if let Err(error) = opened {
+                    // The receiver lives as long as the app, so a failed send means shutdown.
+                    let _ = failures.send(format!("Cannot open {}: {error}", path.display()));
+                    ctx.request_repaint();
+                }
+            });
         } else if let Err(error) = open::that_detached(&path) {
             self.set_status(format!("Cannot open {}: {error}", path.display()), true);
         }
@@ -489,6 +525,9 @@ impl ExplorerApp {
 
     /// Measure the selected folders (or every visible folder) in the background.
     fn calc_sizes(&mut self, ctx: &egui::Context) {
+        if archive::locate(self.active_tab().path()).is_some() {
+            return self.set_status("Folder sizes inside archives are already shown", false);
+        }
         let tab = self.active_tab();
         let folders = |only_selected: bool| -> Vec<PathBuf> {
             tab.visible()
@@ -533,6 +572,9 @@ impl ExplorerApp {
             tab.poll();
         }
         self.thumbnails.poll(ctx);
+        if let Some(failure) = self.failures.try_iter().last() {
+            self.set_status(failure, true);
+        }
         self.refresh_changed_folders(ctx);
         // Drain every size result that arrived since the last frame, then apply them
         // to each tab in a single pass (instead of one listing scan per result).

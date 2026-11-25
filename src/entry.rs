@@ -99,6 +99,31 @@ impl FileEntry {
         }
     }
 
+    /// Build an entry for a file or folder inside an archive.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The member's name within its folder.
+    /// * `is_dir` - Whether it is a folder.
+    /// * `size` - Its size, or for a folder the total of the files under it.
+    /// * `modified` - Its modified time, if the archive records one.
+    pub(crate) fn from_archive(
+        name: &str,
+        is_dir: bool,
+        size: u64,
+        modified: Option<SystemTime>,
+    ) -> Self {
+        let os_name = OsString::from(name);
+        let facts = Facts {
+            is_dir,
+            size: Some(size),
+            modified,
+            hidden: is_hidden(&os_name, None),
+            ..Facts::default()
+        };
+        Self::new(os_name, facts)
+    }
+
     /// Build an entry from a `read_dir` result. Symlinks are followed so a link to
     /// a folder behaves like a folder; a broken link is shown as such.
     fn from_dir_entry(dir_entry: &DirEntry) -> Self {

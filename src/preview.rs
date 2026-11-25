@@ -15,6 +15,7 @@ use image::{DynamicImage, GrayImage, RgbImage};
 use jpeg_decoder::PixelFormat;
 use pdfium_render::prelude::{PdfRenderConfig, Pdfium, PdfiumError};
 
+use crate::archive;
 use crate::format::{format_size, format_time, path_label};
 
 /// How much of a text file is shown.
@@ -60,6 +61,9 @@ pub enum Loaded {
 pub fn load(path: &Path) -> Loaded {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
+        Err(_) if archive::locate(path).is_some() => {
+            return Loaded::Error("Items inside archives have no preview".to_owned());
+        }
         Err(error) => return Loaded::Error(error.to_string()),
     };
     if metadata.is_dir() {

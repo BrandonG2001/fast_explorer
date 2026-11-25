@@ -51,6 +51,14 @@ All notable changes to this project are documented here. The format follows
   of 37 ms (new benchmark and a 100 ms performance budget).
 - Custom toolbar: Layout > Customize toolbar chooses which command buttons the
   toolbar shows and in what order.
+- Zip archives open like folders (Enter or double-click), read-only. Only the zip's
+  table of contents is read, so a 20,000-file archive opens in about 15 ms (new
+  benchmark and a 150 ms performance budget); folder sizes inside show at once.
+  Copy files and folders out with F5, paste or drag (decompressed in parallel, with
+  the usual conflict handling); opening a file extracts it to a private temp folder
+  that is removed when the app closes. Moving, renaming, deleting or adding items
+  inside an archive is refused with a message, and names that would escape the
+  destination folder (`../`) are never extracted.
 
 ### Fixed
 

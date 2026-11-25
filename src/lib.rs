@@ -4,6 +4,7 @@
 //! integration tests can call the same code the application runs.
 
 pub mod app;
+pub mod archive;
 pub mod batch_rename;
 pub mod bundled;
 pub mod clipboard;

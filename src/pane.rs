@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+use crate::archive;
 use crate::entry::{FileEntry, list_directory};
 use crate::error::FsResult;
 use crate::format::path_label;
@@ -350,11 +351,18 @@ impl Tab {
         // `Context` is a cheap, thread-safe handle (an `Arc` internally).
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = list_directory(&path).map(|mut entries| {
+            // Inside an archive there is no free space to report: it is read-only.
+            let listed = match archive::locate(&path) {
+                Some(place) => archive::list(&place).map(|entries| (entries, None)),
+                None => {
+                    list_directory(&path).map(|entries| (entries, fs4::available_space(&path).ok()))
+                }
+            };
+            let result = listed.map(|(mut entries, free_space)| {
                 sort_entries(&mut entries, sort);
                 Listing {
                     entries,
-                    free_space: fs4::available_space(&path).ok(),
+                    free_space,
                 }
             });
             // Fails only if the tab moved on and dropped the receiver: stale result, ignore.
@@ -723,10 +731,11 @@ impl Pane {
 ///
 /// # Returns
 ///
-/// `path` itself if it is a folder, otherwise its nearest existing ancestor.
+/// `path` itself if it is a folder (or a place in an archive), otherwise its
+/// nearest existing ancestor.
 pub fn nearest_folder(path: &Path) -> PathBuf {
     path.ancestors()
-        .find(|ancestor| ancestor.is_dir())
+        .find(|ancestor| archive::is_browsable(ancestor))
         .map_or_else(home_dir, Path::to_path_buf)
 }
 

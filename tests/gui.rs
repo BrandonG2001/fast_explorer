@@ -19,6 +19,8 @@ use fast_explorer::command::Command;
 use fast_explorer::settings::{FolderView, PreviewPlace, Settings, Split};
 use tempfile::TempDir;
 
+mod support;
+
 /// How long to wait for background work (directory loads, file operations).
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -346,6 +348,73 @@ fn preview_pane_keeps_its_size_while_showing_a_file() {
             "{place:?} panel moved"
         );
     }
+}
+
+/// A folder holding `bundle.zip` (with `top.txt` and `inside/deep.txt`) and an
+/// empty `out` folder.
+fn archive_fixture() -> TempDir {
+    let temp = tempfile::tempdir().expect("create temp dir");
+    support::write_zip(
+        &temp.path().join("bundle.zip"),
+        &[("top.txt", b"top"), ("inside/deep.txt", b"deep")],
+    );
+    fs::create_dir(temp.path().join("out")).expect("create out");
+    temp
+}
+
+#[test]
+fn zip_files_open_like_folders_and_stay_read_only() {
+    let temp = archive_fixture();
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "bundle.zip");
+    type_text(&mut harness, "bun");
+    press(&mut harness, Key::Enter);
+    wait_for(&mut harness, "top.txt");
+    assert_eq!(
+        harness.state().active_folder(),
+        temp.path().join("bundle.zip")
+    );
+    // Changing anything inside is refused, and says why.
+    press(&mut harness, Key::Delete);
+    wait_for(
+        &mut harness,
+        "Archives are read-only: copy items out to change them",
+    );
+    assert!(
+        harness.query_by_label("Delete").is_none(),
+        "no delete dialog"
+    );
+    // Going up leaves the archive.
+    press(&mut harness, Key::Backspace);
+    wait_for(&mut harness, "bundle.zip");
+    assert_eq!(harness.state().active_folder(), temp.path());
+}
+
+#[test]
+fn folders_can_be_copied_out_of_a_zip() {
+    let temp = archive_fixture();
+    let settings = Settings {
+        tabs: [
+            vec![temp.path().join("bundle.zip")],
+            vec![temp.path().join("out")],
+        ],
+        show_sidebar: false,
+        ..Settings::default()
+    };
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1200.0, 700.0))
+        .build_eframe(move |creation| ExplorerApp::with_settings(creation, settings));
+    wait_for(&mut harness, "inside");
+    // Folders sort first, so Home puts the cursor on `inside`; F5 copies it to the
+    // other lister and Enter confirms the dialog.
+    press(&mut harness, Key::Home);
+    press(&mut harness, Key::F5);
+    harness.run_steps(4);
+    press(&mut harness, Key::Enter);
+    let copied = temp.path().join("out").join("inside").join("deep.txt");
+    wait_until(&mut harness, "the folder to be extracted", || {
+        fs::read(&copied).is_ok_and(|contents| contents == b"deep")
+    });
 }
 
 /// Start in the thumbnails view on a folder holding `a_dir`, `b_dir`, `c_dir` and

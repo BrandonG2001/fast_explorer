@@ -27,6 +27,7 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 # than decoding full size and shrinking. No `rayon` feature: the thumbnail workers
 # already decode many images in parallel.
 jpeg-decoder = { version = "0.3", default-features = false }
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 
 # Not used directly: enables winit's client-side window decorations on Linux.
 # Wayland compositors such as GNOME draw no title bar for apps, so without this the
