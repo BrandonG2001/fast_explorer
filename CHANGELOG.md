@@ -42,6 +42,9 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - File names use the theme's strong text colour, easier to read than egui's grey.
+- Dates are formatted the first time a row is shown instead of for every entry at
+  load: opening a 20,000-file folder is 14% faster than in 0.2.0 despite the new
+  Created column (listing alone: 24% faster).
 
 ### Fixed
 

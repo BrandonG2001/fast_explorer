@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirEntry, Metadata};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
@@ -38,9 +39,12 @@ struct Facts {
 
 /// One row of a directory listing.
 ///
-/// Display strings are formatted once when the listing loads (in parallel) so the
-/// UI never allocates while drawing rows. `Box<str>` is an immutable, heap-allocated
-/// string that is one machine word smaller than `String` (no spare capacity).
+/// Cheap display strings are formatted once when the listing loads (in parallel).
+/// Dates are costly to format (local time-zone conversion), so they are formatted
+/// lazily, once per entry, the first time a row shows them: a 20,000-file folder
+/// formats only the few dozen rows on screen. Either way the UI never re-formats or
+/// allocates on later frames. `Box<str>` is an immutable, heap-allocated string one
+/// machine word smaller than `String`; `OnceLock` is a cell filled at most once.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileEntry {
     os_name: OsString,
@@ -50,9 +54,9 @@ pub struct FileEntry {
     size: Option<u64>,
     size_text: Box<str>,
     modified: Option<SystemTime>,
-    modified_text: Box<str>,
+    modified_text: OnceLock<Box<str>>,
     created: Option<SystemTime>,
-    created_text: Box<str>,
+    created_text: OnceLock<Box<str>>,
     attributes: Box<str>,
     link: LinkKind,
     is_dir: bool,
@@ -77,8 +81,8 @@ impl FileEntry {
         Self {
             name_lower: name.to_lowercase().into(),
             size_text: facts.size.map(format_size).unwrap_or_default().into(),
-            modified_text: facts.modified.map(format_time).unwrap_or_default().into(),
-            created_text: facts.created.map(format_time).unwrap_or_default().into(),
+            modified_text: OnceLock::new(),
+            created_text: OnceLock::new(),
             attributes: facts.attributes.into(),
             os_name,
             name,
@@ -162,7 +166,7 @@ impl FileEntry {
 
     /// Pre-formatted modification time, empty when unknown.
     pub fn modified_text(&self) -> &str {
-        &self.modified_text
+        lazy_time_text(&self.modified_text, self.modified)
     }
 
     /// Creation time, if the OS and file system record one.
@@ -172,7 +176,7 @@ impl FileEntry {
 
     /// Pre-formatted creation time, empty when unknown.
     pub fn created_text(&self) -> &str {
-        &self.created_text
+        lazy_time_text(&self.created_text, self.created)
     }
 
     /// File attributes: letters such as "RHSA" on Windows, permissions such as
@@ -215,6 +219,11 @@ impl FileEntry {
         self.size = Some(bytes);
         self.size_text = format_size(bytes).into();
     }
+}
+
+/// Format `time` into `cell` on first use and return the text (empty when unknown).
+fn lazy_time_text(cell: &OnceLock<Box<str>>, time: Option<SystemTime>) -> &str {
+    cell.get_or_init(|| time.map(format_time).unwrap_or_default().into())
 }
 
 /// Decide whether an entry is hidden on Windows (the `HIDDEN` file attribute).

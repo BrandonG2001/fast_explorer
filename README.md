@@ -144,7 +144,7 @@ cargo test --release --test performance -- --ignored --test-threads=1 --nocaptur
 
 | Scenario | Measured | Budget |
 |---|---|---|
-| Open a folder of 20,000 files (list, sort, show) | 21.6 ms | 150 ms |
+| Open a folder of 20,000 files (list, sort, show) | 18.6 ms | 150 ms |
 | Sort 100,000 entries | 13.7 ms | 150 ms |
 | One quick-filter keystroke over 20,000 entries | 0.37 ms | 16 ms (one 60 Hz frame) |
 | Folder sizes for 100 folders / 10,000 files | 1.06 ms (26 ms in v0.1.0) | 250 ms |
