@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{Event, Key, Ui};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
@@ -18,6 +18,7 @@ use crate::pane::{Pane, SelectMode, Tab};
 use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings};
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::theme::Theme;
+use crate::watch::{self, FolderWatcher};
 
 /// Rows moved by Page Up / Page Down.
 const PAGE_ROWS: isize = 20;
@@ -49,6 +50,8 @@ pub struct ExplorerApp {
     settings: Settings,
     panes: [Pane; 2],
     sidebar: Sidebar,
+    /// Refreshes listers when their folders change outside the app.
+    watcher: FolderWatcher,
     dialog: Option<Dialog>,
     operations: Vec<OpHandle>,
     /// Completed moves and renames, newest last.
@@ -85,6 +88,10 @@ impl ExplorerApp {
         let (size_sender, size_receiver) = mpsc::channel();
         Self {
             sidebar: Sidebar::new(ctx),
+            watcher: {
+                let ctx = ctx.clone();
+                FolderWatcher::new(move || ctx.request_repaint())
+            },
             panes,
             settings,
             dialog: None,
@@ -318,6 +325,7 @@ impl ExplorerApp {
         for tab in self.all_tabs_mut() {
             tab.poll();
         }
+        self.refresh_changed_folders(ctx);
         // Drain every size result that arrived since the last frame, then apply them
         // to each tab in a single pass (instead of one listing scan per result).
         let sizes: Vec<(PathBuf, u64)> = self.size_receiver.try_iter().collect();
@@ -348,6 +356,22 @@ impl ExplorerApp {
             self.report_operation(report);
         }
         self.refresh_all(ctx);
+    }
+
+    /// Reload listers whose folders changed on disk (live refresh).
+    fn refresh_changed_folders(&mut self, ctx: &egui::Context) {
+        self.watcher
+            .sync(self.panes.iter().flat_map(Pane::tabs).map(Tab::path));
+        for folder in self.watcher.poll(Instant::now()) {
+            for tab in self.all_tabs_mut().filter(|tab| tab.path() == folder) {
+                tab.refresh(ctx);
+            }
+            self.sidebar.invalidate_folder(&folder);
+        }
+        if self.watcher.has_pending() {
+            // Come back once the debounce delay has passed, even without input.
+            ctx.request_repaint_after(watch::QUIET);
+        }
     }
 
     fn report_operation(&mut self, report: OpReport) {

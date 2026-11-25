@@ -61,6 +61,15 @@ impl Sidebar {
         self.children.clear();
     }
 
+    /// Forget the cached sub-folders of one folder, e.g. after it changed on disk.
+    ///
+    /// # Arguments
+    ///
+    /// * `folder` - The folder whose children changed.
+    pub fn invalidate_folder(&mut self, folder: &Path) {
+        self.children.remove(folder);
+    }
+
     /// Draw the sidebar.
     ///
     /// # Arguments

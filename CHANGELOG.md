@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Live refresh: listers and the folder tree update when files change outside the
+  app. Bursts of changes are coalesced (refresh after 250 ms of quiet, or at least
+  once a second while a folder keeps changing); selection and cursor are kept.
+
 ### Fixed
 
 - The clipboard never worked: "Copy path" (Ctrl+Shift+C) did nothing, and text could
