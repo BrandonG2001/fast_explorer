@@ -1,6 +1,7 @@
 //! User settings persisted between sessions by eframe's storage.
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -127,8 +128,8 @@ pub struct Settings {
     pub key_overrides: Vec<KeyOverride>,
     /// The toolbar's command buttons, in order.
     pub toolbar: Vec<Command>,
-    /// Whether each lister shows thumbnails instead of the detail table.
-    pub thumbnails: [bool; 2],
+    /// Folders shown as thumbnails; every other folder shows the detail table.
+    pub thumbnail_folders: BTreeSet<PathBuf>,
 }
 
 /// The user-editable preferences, as shown in the settings window.
@@ -147,6 +148,29 @@ pub struct Preferences {
 }
 
 impl Settings {
+    /// Whether `folder` is shown as thumbnails rather than the detail table.
+    ///
+    /// # Arguments
+    ///
+    /// * `folder` - The folder a lister is showing.
+    pub fn shows_thumbnails(&self, folder: &Path) -> bool {
+        self.thumbnail_folders.contains(folder)
+    }
+
+    /// Switch `folder` between thumbnails and the detail table, remembering the
+    /// choice for the next visit (and the next run).
+    ///
+    /// # Arguments
+    ///
+    /// * `folder` - The folder a lister is showing.
+    pub fn toggle_thumbnails(&mut self, folder: &Path) {
+        // `remove` reports whether the folder was there, so a folder that was
+        // not shown as thumbnails is added instead.
+        if !self.thumbnail_folders.remove(folder) {
+            self.thumbnail_folders.insert(folder.to_path_buf());
+        }
+    }
+
     /// Snapshot the current arrangement under `name`.
     ///
     /// # Arguments
@@ -295,7 +319,7 @@ impl Default for Settings {
             layouts: Vec::new(),
             key_overrides: Vec::new(),
             toolbar: DEFAULT_TOOLBAR.to_vec(),
-            thumbnails: [false; 2],
+            thumbnail_folders: BTreeSet::new(),
         }
     }
 }
@@ -303,6 +327,20 @@ impl Default for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnails_are_remembered_per_folder() {
+        let mut settings = Settings::default();
+        let pictures = Path::new("pictures");
+        let screenshots = pictures.join("screenshots");
+        settings.toggle_thumbnails(&screenshots);
+        assert!(settings.shows_thumbnails(&screenshots));
+        // The parent keeps the detail table.
+        assert!(!settings.shows_thumbnails(pictures));
+        settings.toggle_thumbnails(&screenshots);
+        assert!(!settings.shows_thumbnails(&screenshots));
+        assert!(settings.thumbnail_folders.is_empty());
+    }
 
     #[test]
     fn defaults_are_dark_dual_pane_at_home() {

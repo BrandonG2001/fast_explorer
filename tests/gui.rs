@@ -4,6 +4,7 @@
 //! reader would announce), the way a user would, so these tests exercise the actual
 //! widgets, keyboard shortcuts and background loading together.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::thread;
@@ -365,7 +366,7 @@ fn start_thumbnails() -> (TempDir, Harness<'static, ExplorerApp>) {
         ],
         dual_pane: false,
         show_sidebar: false,
-        thumbnails: [true, true],
+        thumbnail_folders: BTreeSet::from([temp.path().to_path_buf()]),
         ..Settings::default()
     };
     let harness = Harness::builder()
@@ -376,13 +377,28 @@ fn start_thumbnails() -> (TempDir, Harness<'static, ExplorerApp>) {
 
 #[test]
 fn thumbnails_view_toggles_with_alt_t() {
-    let (_temp, mut harness) = start_thumbnails();
+    let (temp, mut harness) = start_thumbnails();
     wait_for(&mut harness, "photo.png");
     harness.key_press_modifiers(Modifiers::ALT, Key::T);
     harness.run_steps(2);
-    assert!(!harness.state().settings().thumbnails[0]);
+    assert!(!harness.state().settings().shows_thumbnails(temp.path()));
     // The detail table is back: it has column headers.
     wait_for(&mut harness, "Size");
+}
+
+#[test]
+fn thumbnails_view_is_remembered_per_folder() {
+    let (_temp, mut harness) = start_thumbnails();
+    wait_for(&mut harness, "photo.png");
+    harness.run_steps(4);
+    // A subfolder that was never switched opens as the detail table...
+    press(&mut harness, Key::Home);
+    press(&mut harness, Key::Enter);
+    wait_for(&mut harness, "Size");
+    // ...and going back up shows the parent's thumbnails again.
+    press(&mut harness, Key::Backspace);
+    wait_for(&mut harness, "photo.png");
+    assert!(harness.query_by_label("Size").is_none());
 }
 
 #[test]

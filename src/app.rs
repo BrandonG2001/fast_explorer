@@ -399,8 +399,9 @@ impl ExplorerApp {
             Command::ToggleSidebar => self.settings.show_sidebar = !self.settings.show_sidebar,
             Command::TogglePreview => self.settings.show_preview = !self.settings.show_preview,
             Command::ToggleThumbnails => {
-                let shown = &mut self.settings.thumbnails[active];
-                *shown = !*shown;
+                // Borrowing two different fields of `self` at once is allowed.
+                let folder = self.panes[active].tab().path();
+                self.settings.toggle_thumbnails(folder);
             }
             Command::FocusPath => {
                 let text = self.active_tab().path().display().to_string();
@@ -859,7 +860,7 @@ impl ExplorerApp {
                     (Command::ToggleHidden, self.settings.show_hidden),
                     (
                         Command::ToggleThumbnails,
-                        self.settings.thumbnails[self.settings.active_pane],
+                        self.settings.shows_thumbnails(self.active_tab().path()),
                     ),
                 ];
                 for (toggle, on) in toggles {
@@ -1047,7 +1048,10 @@ impl ExplorerApp {
         let folder_color = self.settings.theme.folder_color();
         let columns = &self.settings.columns;
         let keymap = &self.keymap;
-        let shows_thumbnails = self.settings.thumbnails;
+        let shows_thumbnails = [0, 1].map(|index| {
+            self.settings
+                .shows_thumbnails(self.panes[index].tab().path())
+        });
         let thumbnails = &mut self.thumbnails;
         let style = |index: usize| ListerStyle {
             is_active: index == active,

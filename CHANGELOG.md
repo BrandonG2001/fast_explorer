@@ -39,7 +39,9 @@ All notable changes to this project are documented here. The format follows
   command and lets you record new keys, remove them, or reset to the defaults. Taking
   a combination from another command moves it and says so. Menus, buttons and the
   list all show the current keys, and changes are saved with the settings.
-- Thumbnails view (Alt+T, or the toolbar), per lister: a grid of tiles showing a
+- Thumbnails view (Alt+T, or the toolbar), remembered per folder (a folder never
+  switched shows the detail table, so a photo subfolder can use tiles while its
+  parent keeps details): a grid of tiles showing a
   picture of each image and the first page of each PDF, with large glyphs for
   everything else. Tiles select, open, drag, drop, rename and have the same menus as
   table rows; arrow keys move by tile and by row. Thumbnails are decoded on
