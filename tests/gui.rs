@@ -151,6 +151,41 @@ fn enter_confirms_an_inline_rename_keeping_the_extension() {
 }
 
 #[test]
+fn search_finds_nested_files_and_reveals_them() {
+    let temp = fixture();
+    fs::write(temp.path().join("sub").join("needle.txt"), b"x").expect("write nested file");
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "a.txt");
+
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    harness.run_steps(2);
+    let deadline = Instant::now() + WAIT;
+    // Everything indexes a brand-new file within moments; the built-in walk sees it at
+    // once. Re-run the search until the result shows up.
+    while harness.query_by_label("needle.txt").is_none() {
+        assert!(Instant::now() < deadline, "search never found needle.txt");
+        harness.get_by_label("Search").click();
+        type_text(&mut harness, "needle");
+        press(&mut harness, Key::Enter);
+        harness.run_steps(5);
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    // Clicking the result reveals it: the active lister moves into "sub".
+    harness.get_by_label("needle.txt").click();
+    let revealed = temp.path().join("sub");
+    let deadline = Instant::now() + WAIT;
+    while harness.state().active_folder() != revealed {
+        assert!(
+            Instant::now() < deadline,
+            "the lister never moved to the result's folder"
+        );
+        harness.step();
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn settings_window_opens_with_ctrl_comma() {
     let temp = fixture();
     let mut harness = start(temp.path());

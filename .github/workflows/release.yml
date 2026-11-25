@@ -60,6 +60,9 @@ jobs:
           $name = "fast_explorer-$env:GITHUB_REF_NAME-${{ matrix.target }}"
           New-Item -ItemType Directory $name | Out-Null
           Copy-Item target/release/fast_explorer.exe, README.md, CHANGELOG.md, LICENSE $name
+          # The Everything SDK DLL is loaded from next to the exe (search, folder sizes).
+          Copy-Item vendor/everything/Everything64.dll $name
+          Copy-Item vendor/everything/LICENSE.txt "$name/Everything-SDK-LICENSE.txt"
           Compress-Archive -Path $name -DestinationPath "$name.zip"
 
       - name: Package (Linux)

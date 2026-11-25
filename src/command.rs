@@ -80,6 +80,8 @@ pub enum Command {
     ClearFilter,
     /// Open the settings window.
     OpenSettings,
+    /// Show or hide the search panel.
+    Search,
 }
 
 impl Command {
@@ -122,6 +124,7 @@ impl Command {
             Self::ClipboardPaste => "Paste",
             Self::ClearFilter => "Clear filter",
             Self::OpenSettings => "Settings",
+            Self::Search => "Search",
         }
     }
 
@@ -178,6 +181,7 @@ pub const SHORTCUTS: &[(KeyboardShortcut, Command)] = &[
     (key(CTRL_SHIFT, Key::B), Command::ToggleSidebar),
     (key(Modifiers::ALT, Key::P), Command::TogglePreview),
     (key(CTRL, Key::L), Command::FocusPath),
+    (key(CTRL_SHIFT, Key::F), Command::Search),
     (key(CTRL, Key::F), Command::FocusFilter),
     (key(CTRL, Key::D), Command::AddFavorite),
     (key(CTRL_SHIFT, Key::C), Command::CopyPath),

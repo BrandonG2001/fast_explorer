@@ -16,6 +16,9 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
 - **File clipboard**: Ctrl+C / Ctrl+X / Ctrl+V work with Explorer and Linux file
   managers in both directions.
 - **Preview pane** (Alt+P) for images, text files and folders.
+- **Search** (Ctrl+Shift+F): words or wildcards, in the current folder tree or
+  everywhere; uses Everything on Windows when it is running, otherwise a built-in
+  parallel search.
 - **Live refresh**: listers update by themselves when files change outside the app.
 - **Quick filter** (Ctrl+F) that narrows the listing as you type.
 - **Find-as-you-type**: type letters in a lister to jump to the first matching name.
@@ -77,6 +80,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+Shift+C | Copy selected paths |
 | Ctrl+Z | Undo the last move or rename |
 | Ctrl+, | Settings |
+| Ctrl+Shift+F | Search |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste files via the system clipboard |
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
@@ -92,6 +96,9 @@ The in-app **Help** button lists the same table.
 | `src/lib.rs` | Library root, so benchmarks and tests run the application's own code |
 | `src/app.rs` | Application state, command dispatch, toolbars, keyboard handling |
 | `src/lister.rs` | Drawing a lister: tabs, path bar, filter, file table, status |
+| `src/search.rs` | Search engines: Everything SDK bindings and built-in parallel search |
+| `src/search_panel.rs` | Search panel UI |
+| `vendor/everything/` | Everything SDK DLL (MIT) loaded at run time on Windows |
 | `src/preview.rs` | Preview pane and its background loader |
 | `src/pane.rs` | Lister/tab state: history, async loading, filter, sort, selection |
 | `src/entry.rs` | Directory entries and parallel directory listing |

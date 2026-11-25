@@ -25,6 +25,11 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 # Wayland compositors such as GNOME draw no title bar for apps, so without this the
 # window has no frame and cannot be moved, resized or closed with the mouse.
 # (eframe would enable it by default, but its defaults are off to drop unused code.)
+# Loads the Everything SDK DLL at run time (Windows only), so the app still starts
+# and searches with its built-in engine when Everything is not available.
+[target.'cfg(windows)'.dependencies]
+libloading = "0.9"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 

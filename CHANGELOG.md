@@ -12,6 +12,15 @@ All notable changes to this project are documented here. The format follows
   through its accessibility tree (listing, quick filter, new folder, inline rename
   confirm and cancel, settings window).
 
+- Search (Ctrl+Shift+F, or the toolbar): a panel under the listers that finds files
+  by words or wildcards (`*.rs`, `img_??.jpg`) in the current folder tree or
+  everywhere. On Windows it queries Everything when Everything is running (thousands
+  of results in milliseconds); otherwise a built-in parallel search walks the tree.
+  Results stream in, are capped at 10,000, and clicking one reveals it in the lister.
+- "Get sizes" takes folder sizes from Everything's index when Everything has
+  "Index folder size" enabled, falling back to measuring.
+- Windows packages include the Everything SDK DLL (MIT licensed, signed by voidtools).
+
 ### Fixed
 
 - The toolbar's theme selector had no accessible name (screen readers announced an

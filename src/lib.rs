@@ -15,6 +15,8 @@ pub mod lister;
 pub mod ops;
 pub mod pane;
 pub mod preview;
+pub mod search;
+pub mod search_panel;
 pub mod settings;
 pub mod sidebar;
 pub mod sort;

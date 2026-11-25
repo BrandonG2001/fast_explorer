@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,6 +18,7 @@ use crate::lister::{ListerOutput, ListerStyle, show_lister};
 use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
 use crate::pane::{Pane, SelectMode, Tab};
 use crate::preview::Preview;
+use crate::search_panel::SearchPanel;
 use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings, apply_text_scale};
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::sort::SortColumn;
@@ -57,6 +58,7 @@ pub struct ExplorerApp {
     /// Refreshes listers when their folders change outside the app.
     watcher: FolderWatcher,
     preview: Preview,
+    search_panel: SearchPanel,
     clipboard: FileClipboard,
     /// The folder last shown in the window title.
     title_path: Option<PathBuf>,
@@ -119,6 +121,7 @@ impl ExplorerApp {
         Self {
             sidebar: Sidebar::new(ctx),
             preview: Preview::new(ctx),
+            search_panel: SearchPanel::default(),
             clipboard: FileClipboard::new(),
             title_path: None,
             text_was_focused: false,
@@ -141,6 +144,11 @@ impl ExplorerApp {
     /// Every tab in both listers.
     fn all_tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
         self.panes.iter_mut().flat_map(Pane::tabs_mut)
+    }
+
+    /// The folder shown by the active lister's current tab.
+    pub fn active_folder(&self) -> &Path {
+        self.active_tab().path()
     }
 
     fn active_index(&self) -> usize {
@@ -225,6 +233,7 @@ impl ExplorerApp {
                     self.spawn_operation(Operation::Delete { sources, permanent }, ctx);
                 }
             }
+            Command::Search => self.search_panel.toggle(),
             Command::OpenSettings => {
                 self.dialog = Some(Dialog::Settings(self.settings.preferences()));
             }
@@ -365,12 +374,23 @@ impl ExplorerApp {
         if paths.is_empty() {
             paths = folders(false);
         }
+        let folder = tab.path().to_path_buf();
         let sender = self.size_sender.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
+            // Everything's index (when it tracks folder sizes) answers every sub-folder
+            // in one query; anything it cannot answer is measured by walking the tree.
+            let indexed: HashMap<PathBuf, u64> = crate::search::indexed_folder_sizes(&folder)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
             paths.par_iter().for_each(|path| {
+                let bytes = indexed
+                    .get(path)
+                    .copied()
+                    .unwrap_or_else(|| ops::tree_totals(path).bytes);
                 // The receiver lives as long as the app, so a failed send means shutdown.
-                let _ = sender.send((path.clone(), ops::tree_totals(path).bytes));
+                let _ = sender.send((path.clone(), bytes));
                 ctx.request_repaint();
             });
         });
@@ -680,6 +700,7 @@ impl ExplorerApp {
                 }
                 ui.separator();
                 for action in [
+                    Command::Search,
                     Command::Undo,
                     Command::Refresh,
                     Command::SwapPanes,
@@ -939,6 +960,17 @@ impl eframe::App for ExplorerApp {
                 }
                 Some(SidebarAction::Drop(request)) => self.drop_items(&request, &ctx),
                 None => {}
+            }
+        }
+        if self.search_panel.is_open() {
+            let folder = self.active_tab().path().to_path_buf();
+            let reveal = egui::Panel::bottom("search_panel")
+                .resizable(true)
+                .default_size(240.0)
+                .show(ui, |ui| self.search_panel.show(ui, &folder))
+                .inner;
+            if let Some(item) = reveal {
+                self.active_tab_mut().reveal(&item, &ctx);
             }
         }
         if self.settings.show_preview {

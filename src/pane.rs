@@ -249,6 +249,27 @@ impl Tab {
         self.reset_for_new_folder(None, ctx);
     }
 
+    /// Show `item` in this tab: go to its folder (if needed) and select it.
+    ///
+    /// # Arguments
+    ///
+    /// * `item` - Full path of a file or folder (e.g. a search result).
+    /// * `ctx` - egui context for the load notification.
+    pub fn reveal(&mut self, item: &Path, ctx: &egui::Context) {
+        let (Some(folder), Some(name)) = (item.parent(), item.file_name()) else {
+            return;
+        };
+        let name: Box<str> = name.to_string_lossy().into();
+        if folder != self.path {
+            let previous = std::mem::replace(&mut self.path, folder.to_path_buf());
+            self.back.push(previous);
+            self.forward.clear();
+            self.filter.clear();
+            self.renaming = None;
+        }
+        self.refresh_and_focus(&name, ctx);
+    }
+
     /// Go to the parent folder, placing the cursor on the folder we came from.
     pub fn go_up(&mut self, ctx: &egui::Context) {
         let Some(parent) = self.path.parent().map(Path::to_path_buf) else {
@@ -912,6 +933,18 @@ mod tests {
         other.insert_tab(0, moved);
         assert_eq!(other.tabs().len(), 2);
         assert_eq!(other.tab().path(), temp.path().join("sub"));
+    }
+
+    #[test]
+    fn reveal_goes_to_the_folder_and_selects_the_item() {
+        let (temp, mut tab, ctx) = fixture();
+        fs::write(temp.path().join("sub").join("inner.txt"), b"x").expect("write");
+        tab.reveal(&temp.path().join("sub").join("inner.txt"), &ctx);
+        wait_loaded(&mut tab);
+        assert_eq!(tab.path(), temp.path().join("sub"));
+        assert_eq!(tab.cursor_entry().map(FileEntry::name), Some("inner.txt"));
+        assert_eq!(tab.stats().selected, 1);
+        assert!(tab.can_go_back(), "revealing records history");
     }
 
     #[test]

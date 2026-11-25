@@ -206,7 +206,7 @@ fn read_subfolders(path: &Path) -> Arc<[PathBuf]> {
 
 /// Drive letters that exist on Windows.
 #[cfg(windows)]
-fn discover_roots() -> Vec<PathBuf> {
+pub fn discover_roots() -> Vec<PathBuf> {
     (b'A'..=b'Z')
         .map(|letter| PathBuf::from(format!("{}:\\", char::from(letter))))
         .filter(|root| root.exists())
@@ -215,7 +215,7 @@ fn discover_roots() -> Vec<PathBuf> {
 
 /// The file-system root and the home folder on Unix-like systems.
 #[cfg(not(windows))]
-fn discover_roots() -> Vec<PathBuf> {
+pub fn discover_roots() -> Vec<PathBuf> {
     vec![PathBuf::from("/"), crate::pane::home_dir()]
 }
 
