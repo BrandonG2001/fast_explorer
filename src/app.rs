@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use egui::{Event, Key, Ui};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
+use crate::clipboard::FileClipboard;
 use crate::command::{Command, consume_shortcut};
 use crate::dialog::{Dialog, DialogOutcome};
 use crate::dnd::{self, DropRequest};
@@ -55,6 +56,7 @@ pub struct ExplorerApp {
     /// Refreshes listers when their folders change outside the app.
     watcher: FolderWatcher,
     preview: Preview,
+    clipboard: FileClipboard,
     dialog: Option<Dialog>,
     operations: Vec<OpHandle>,
     /// Completed moves and renames, newest last.
@@ -92,6 +94,7 @@ impl ExplorerApp {
         Self {
             sidebar: Sidebar::new(ctx),
             preview: Preview::new(ctx),
+            clipboard: FileClipboard::new(),
             watcher: {
                 let ctx = ctx.clone();
                 FolderWatcher::new(move || ctx.request_repaint())
@@ -246,6 +249,33 @@ impl ExplorerApp {
                     self.settings.favorites.push(path);
                 }
             }
+            Command::ClipboardCopy | Command::ClipboardCut => {
+                let paths = self.targets();
+                if paths.is_empty() {
+                    return;
+                }
+                let cut = command == Command::ClipboardCut;
+                let verb = if cut { "Cut" } else { "Copied" };
+                match self.clipboard.set_files(&paths, cut) {
+                    Ok(()) => self.set_status(
+                        format!("{verb} {} item(s) to the clipboard", paths.len()),
+                        false,
+                    ),
+                    Err(error) => self.set_status(format!("Clipboard: {error}"), true),
+                }
+            }
+            Command::ClipboardPaste => match self.clipboard.take_files() {
+                Some((sources, kind)) => {
+                    let operation = Operation::Transfer {
+                        kind,
+                        sources,
+                        destination: self.active_tab().path().to_path_buf(),
+                        policy: self.settings.conflict_policy,
+                    };
+                    self.spawn_operation(operation, ctx);
+                }
+                None => self.set_status("The clipboard holds no files", false),
+            },
             Command::Undo => match self.undo.pop_back() {
                 Some(entry) => {
                     self.set_status(format!("Undoing {}", entry.label()), false);
@@ -790,6 +820,10 @@ impl eframe::App for ExplorerApp {
         self.poll_background(&ctx);
         self.open_pending_conflict();
         self.handle_zoom(&ctx);
+        // Text boxes still get Ctrl+X/C/V for text (the app receives those keys itself).
+        if ctx.text_edit_focused() {
+            self.clipboard.forward_text_shortcuts(&ctx);
+        }
         // Listers own the keyboard unless a text box (filter, path, dialog) is being edited.
         if self.dialog.is_none() && !ctx.text_edit_focused() {
             // egui moves focus between buttons on Tab/arrows before this code runs;

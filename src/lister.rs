@@ -449,6 +449,8 @@ fn context_menu(ui: &mut Ui, is_dir: bool) -> Option<Command> {
         commands.push(Command::OpenInOtherPane);
     }
     commands.extend([
+        Command::ClipboardCopy,
+        Command::ClipboardCut,
         Command::Copy,
         Command::Move,
         Command::Rename,

@@ -17,12 +17,18 @@ All notable changes to this project are documented here. The format follows
 - Preview pane (Alt+P or the toolbar): images (PNG, JPEG, GIF, BMP, WebP, ICO,
   scaled to fit), the first 64 KB of text files, and summaries of folders and binary
   files. A single background worker always skips to the newest file.
+- File clipboard: Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste files through the
+  system clipboard in the format other file managers use, so files move between
+  Fast Explorer and Explorer (or a Linux file manager) both ways. Pasting what was
+  cut in Fast Explorer moves it; anything else is copied.
 
 ### Fixed
 
 - The clipboard never worked: "Copy path" (Ctrl+Shift+C) did nothing, and text could
   not be copied or pasted in the path bar, filter or dialogs. eframe's `clipboard`
   feature had been left off along with its other defaults.
+- Shift+Delete (delete permanently) never worked on Windows: the window layer
+  treated it as "cut". The app now receives these keys itself.
 
 ## [0.2.0] - 2026-11-24
 

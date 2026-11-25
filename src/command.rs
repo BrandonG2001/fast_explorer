@@ -70,6 +70,12 @@ pub enum Command {
     CopyPath,
     /// Reverse the last move or rename.
     Undo,
+    /// Put the selection on the system clipboard.
+    ClipboardCopy,
+    /// Put the selection on the clipboard, to be moved when pasted.
+    ClipboardCut,
+    /// Copy or move the clipboard's files into the current folder.
+    ClipboardPaste,
 }
 
 impl Command {
@@ -107,6 +113,9 @@ impl Command {
             Self::AddFavorite => "Add to favorites",
             Self::CopyPath => "Copy path",
             Self::Undo => "Undo",
+            Self::ClipboardCopy => "Copy to clipboard",
+            Self::ClipboardCut => "Cut to clipboard",
+            Self::ClipboardPaste => "Paste",
         }
     }
 
@@ -167,6 +176,9 @@ pub const SHORTCUTS: &[(KeyboardShortcut, Command)] = &[
     (key(CTRL, Key::D), Command::AddFavorite),
     (key(CTRL_SHIFT, Key::C), Command::CopyPath),
     (key(CTRL, Key::Z), Command::Undo),
+    (key(CTRL, Key::C), Command::ClipboardCopy),
+    (key(CTRL, Key::X), Command::ClipboardCut),
+    (key(CTRL, Key::V), Command::ClipboardPaste),
 ];
 
 /// Consume the first shortcut pressed this frame and return its command.

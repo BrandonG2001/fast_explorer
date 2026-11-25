@@ -12,6 +12,8 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
   after it (Ctrl+L) to type a path.
 - **Drag and drop** between listers, folders and the sidebar (Ctrl copies, Shift
   moves), and from other programs into a lister.
+- **File clipboard**: Ctrl+C / Ctrl+X / Ctrl+V work with Explorer and Linux file
+  managers in both directions.
 - **Preview pane** (Alt+P) for images, text files and folders.
 - **Live refresh**: listers update by themselves when files change outside the app.
 - **Quick filter** (Ctrl+F) that narrows the listing as you type.
@@ -69,6 +71,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+D | Add current folder to favorites |
 | Ctrl+Shift+C | Copy selected paths |
 | Ctrl+Z | Undo the last move or rename |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste files via the system clipboard |
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
 | Alt+P | Toggle the preview pane |
@@ -89,6 +92,7 @@ The in-app **Help** button lists the same table.
 | `src/ops.rs` | Copy/move/delete/rename/new folder and folder sizes |
 | `src/sidebar.rs` | Favorites and the lazy folder tree |
 | `src/watch.rs` | Live refresh: folder watching and debouncing |
+| `src/clipboard.rs` | File and text clipboard |
 | `src/command.rs` | Command enum and keyboard shortcut table |
 | `src/dialog.rs` | Modal dialogs |
 | `src/dnd.rs` | Drag-and-drop targets and copy/move rules |

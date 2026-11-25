@@ -17,6 +17,9 @@ fn main() -> anyhow::Result<()> {
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([640.0, 400.0])
             .with_icon(icon),
+        // Deliver Ctrl+C/X/V (and Shift+Delete on Windows) as key presses, so they
+        // can act on files; `FileClipboard` hands them back to text boxes.
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     eframe::run_native(
