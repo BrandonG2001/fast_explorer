@@ -4,7 +4,7 @@
 //! reader would announce), the way a user would, so these tests exercise the actual
 //! widgets, keyboard shortcuts and background loading together.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::thread;
@@ -16,7 +16,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{Queryable, by};
 use fast_explorer::app::ExplorerApp;
 use fast_explorer::command::Command;
-use fast_explorer::settings::{PreviewPlace, Settings, Split};
+use fast_explorer::settings::{FolderView, PreviewPlace, Settings, Split};
 use tempfile::TempDir;
 
 /// How long to wait for background work (directory loads, file operations).
@@ -366,7 +366,7 @@ fn start_thumbnails() -> (TempDir, Harness<'static, ExplorerApp>) {
         ],
         dual_pane: false,
         show_sidebar: false,
-        thumbnail_folders: BTreeSet::from([temp.path().to_path_buf()]),
+        folder_views: BTreeMap::from([(temp.path().to_path_buf(), FolderView::Thumbnails)]),
         ..Settings::default()
     };
     let harness = Harness::builder()
@@ -387,15 +387,19 @@ fn thumbnails_view_toggles_with_alt_t() {
 }
 
 #[test]
-fn thumbnails_view_is_remembered_per_folder() {
-    let (_temp, mut harness) = start_thumbnails();
+fn subfolders_follow_their_parents_thumbnails_view() {
+    let (temp, mut harness) = start_thumbnails();
     wait_for(&mut harness, "photo.png");
     harness.run_steps(4);
-    // A subfolder that was never switched opens as the detail table...
+    // A subfolder never switched follows its parent: tiles, so no column headers.
     press(&mut harness, Key::Home);
     press(&mut harness, Key::Enter);
+    assert_eq!(harness.state().active_folder(), temp.path().join("a_dir"));
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Size").is_none());
+    // Switching it to details leaves the parent showing tiles.
+    harness.key_press_modifiers(Modifiers::ALT, Key::T);
     wait_for(&mut harness, "Size");
-    // ...and going back up shows the parent's thumbnails again.
     press(&mut harness, Key::Backspace);
     wait_for(&mut harness, "photo.png");
     assert!(harness.query_by_label("Size").is_none());

@@ -1,6 +1,6 @@
 //! User settings persisted between sessions by eframe's storage.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,16 @@ pub const DEFAULT_TOOLBAR: [Command; 5] = [
     Command::SwapPanes,
     Command::AddFavorite,
 ];
+
+/// How a lister shows a folder's contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FolderView {
+    /// A table of names, sizes and dates.
+    #[default]
+    Details,
+    /// A grid of picture tiles.
+    Thumbnails,
+}
 
 /// How the two listers are arranged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -128,8 +138,10 @@ pub struct Settings {
     pub key_overrides: Vec<KeyOverride>,
     /// The toolbar's command buttons, in order.
     pub toolbar: Vec<Command>,
-    /// Folders shown as thumbnails; every other folder shows the detail table.
-    pub thumbnail_folders: BTreeSet<PathBuf>,
+    /// Views the user chose for folders. A folder not listed uses the view of its
+    /// nearest listed parent, or [`FolderView::Details`] when there is none; only
+    /// choices that differ from what the folder would inherit are kept.
+    pub folder_views: BTreeMap<PathBuf, FolderView>,
 }
 
 /// The user-editable preferences, as shown in the settings window.
@@ -148,26 +160,46 @@ pub struct Preferences {
 }
 
 impl Settings {
+    /// The view a folder inherits: the choice for it or its nearest parent.
+    ///
+    /// # Arguments
+    ///
+    /// * `folder` - Where to start looking; `ancestors()` yields the folder
+    ///   itself first, then each parent up to the root.
+    fn inherited_view(&self, folder: Option<&Path>) -> FolderView {
+        folder
+            .into_iter()
+            .flat_map(Path::ancestors)
+            .find_map(|ancestor| self.folder_views.get(ancestor).copied())
+            .unwrap_or_default()
+    }
+
     /// Whether `folder` is shown as thumbnails rather than the detail table.
     ///
     /// # Arguments
     ///
     /// * `folder` - The folder a lister is showing.
     pub fn shows_thumbnails(&self, folder: &Path) -> bool {
-        self.thumbnail_folders.contains(folder)
+        self.inherited_view(Some(folder)) == FolderView::Thumbnails
     }
 
-    /// Switch `folder` between thumbnails and the detail table, remembering the
-    /// choice for the next visit (and the next run).
+    /// Switch `folder` (and the subfolders that follow it) between thumbnails
+    /// and the detail table, remembering the choice for the next visit and run.
     ///
     /// # Arguments
     ///
     /// * `folder` - The folder a lister is showing.
     pub fn toggle_thumbnails(&mut self, folder: &Path) {
-        // `remove` reports whether the folder was there, so a folder that was
-        // not shown as thumbnails is added instead.
-        if !self.thumbnail_folders.remove(folder) {
-            self.thumbnail_folders.insert(folder.to_path_buf());
+        let view = match self.inherited_view(Some(folder)) {
+            FolderView::Details => FolderView::Thumbnails,
+            FolderView::Thumbnails => FolderView::Details,
+        };
+        // A choice equal to the parent's adds nothing, so it is dropped; this
+        // also keeps switching back and forth from growing the saved list.
+        if view == self.inherited_view(folder.parent()) {
+            self.folder_views.remove(folder);
+        } else {
+            self.folder_views.insert(folder.to_path_buf(), view);
         }
     }
 
@@ -319,7 +351,7 @@ impl Default for Settings {
             layouts: Vec::new(),
             key_overrides: Vec::new(),
             toolbar: DEFAULT_TOOLBAR.to_vec(),
-            thumbnail_folders: BTreeSet::new(),
+            folder_views: BTreeMap::new(),
         }
     }
 }
@@ -339,7 +371,26 @@ mod tests {
         assert!(!settings.shows_thumbnails(pictures));
         settings.toggle_thumbnails(&screenshots);
         assert!(!settings.shows_thumbnails(&screenshots));
-        assert!(settings.thumbnail_folders.is_empty());
+        assert!(settings.folder_views.is_empty());
+    }
+
+    #[test]
+    fn subfolders_follow_their_nearest_chosen_parent() {
+        let mut settings = Settings::default();
+        let photos = Path::new("photos");
+        let trip = photos.join("trip");
+        let scans = trip.join("scans");
+        let deep = scans.join("2024");
+        settings.toggle_thumbnails(photos);
+        assert!(settings.shows_thumbnails(&deep));
+        // A subfolder can opt out, and its own subfolders follow it.
+        settings.toggle_thumbnails(&scans);
+        assert!(settings.shows_thumbnails(&trip));
+        assert!(!settings.shows_thumbnails(&deep));
+        // Switching it back matches the parent again, so nothing is kept for it.
+        settings.toggle_thumbnails(&scans);
+        assert!(settings.shows_thumbnails(&deep));
+        assert_eq!(settings.folder_views.len(), 1);
     }
 
     #[test]

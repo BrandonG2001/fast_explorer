@@ -90,7 +90,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
 | Alt+P | Toggle the preview pane |
-| Alt+T | Thumbnails view for the current folder, remembered per folder (arrows move by tile and row) |
+| Alt+T | Thumbnails view for the current folder and its subfolders, remembered (arrows move by tile and row) |
 | F1 | Keyboard shortcuts (view and change them) |
 
 These are the defaults. Press **F1** (or the **Shortcuts** toolbar button) to change
