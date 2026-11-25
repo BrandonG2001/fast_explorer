@@ -34,7 +34,7 @@ struct Facts {
     created: Option<SystemTime>,
     hidden: bool,
     link: LinkKind,
-    attributes: String,
+    attribute_bits: u32,
 }
 
 /// One row of a directory listing.
@@ -57,7 +57,8 @@ pub struct FileEntry {
     modified_text: OnceLock<Box<str>>,
     created: Option<SystemTime>,
     created_text: OnceLock<Box<str>>,
-    attributes: Box<str>,
+    attribute_bits: u32,
+    attributes_text: OnceLock<Box<str>>,
     link: LinkKind,
     is_dir: bool,
     hidden: bool,
@@ -83,7 +84,8 @@ impl FileEntry {
             size_text: facts.size.map(format_size).unwrap_or_default().into(),
             modified_text: OnceLock::new(),
             created_text: OnceLock::new(),
-            attributes: facts.attributes.into(),
+            attribute_bits: facts.attribute_bits,
+            attributes_text: OnceLock::new(),
             os_name,
             name,
             kind_text,
@@ -124,7 +126,7 @@ impl FileEntry {
             created: metadata.as_ref().and_then(|m| m.created().ok()),
             hidden: is_hidden(&os_name, metadata.as_ref()),
             link,
-            attributes: metadata.as_ref().map(attributes_text).unwrap_or_default(),
+            attribute_bits: metadata.as_ref().map_or(0, attribute_bits),
         };
         Self::new(os_name, facts)
     }
@@ -182,7 +184,9 @@ impl FileEntry {
     /// File attributes: letters such as "RHSA" on Windows, permissions such as
     /// "rwxr-xr-x" on Unix.
     pub fn attributes(&self) -> &str {
-        &self.attributes
+        // Formatted on first use, like the dates, to keep loading and cloning cheap.
+        self.attributes_text
+            .get_or_init(|| format_attributes(self.attribute_bits).into())
     }
 
     /// Whether (and how) the entry is a symbolic link.
@@ -242,13 +246,18 @@ fn is_hidden(name: &OsStr, _metadata: Option<&Metadata>) -> bool {
     name.as_bytes().first() == Some(&b'.')
 }
 
-/// Windows attribute letters, e.g. "RA" for a read-only file awaiting backup.
+/// Raw Windows attribute bits (formatted later by `format_attributes`).
 #[cfg(windows)]
-fn attributes_text(metadata: &Metadata) -> String {
+fn attribute_bits(metadata: &Metadata) -> u32 {
     use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes()
+}
+
+/// Windows attribute letters for raw attribute bits.
+#[cfg(windows)]
+fn format_attributes(attributes: u32) -> String {
     /// (attribute bit, letter) in the order Explorer shows them.
     const LETTERS: [(u32, char); 4] = [(0x1, 'R'), (0x2, 'H'), (0x4, 'S'), (0x20, 'A')];
-    let attributes = metadata.file_attributes();
     LETTERS
         .iter()
         .filter(|&&(bit, _)| attributes & bit != 0)
@@ -256,11 +265,16 @@ fn attributes_text(metadata: &Metadata) -> String {
         .collect()
 }
 
-/// Unix permissions as `ls -l` shows them, e.g. "rwxr-xr-x".
+/// The raw Unix mode bits (formatted later by `format_attributes`).
 #[cfg(not(windows))]
-fn attributes_text(metadata: &Metadata) -> String {
+fn attribute_bits(metadata: &Metadata) -> u32 {
     use std::os::unix::fs::PermissionsExt;
-    let mode = metadata.permissions().mode();
+    metadata.permissions().mode()
+}
+
+/// Unix permissions as `ls -l` shows them, for a raw mode.
+#[cfg(not(windows))]
+fn format_attributes(mode: u32) -> String {
     // Walk the nine permission bits from owner-read down to other-execute.
     (0..9)
         .rev()
