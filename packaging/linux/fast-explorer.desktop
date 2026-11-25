@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fast Explorer
+GenericName=File Manager
+Comment=Fast, dual-pane file manager
+Exec=fast-explorer
+Icon=fast-explorer
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+Keywords=files;folders;explorer;dual pane;
+StartupWMClass=fast-explorer

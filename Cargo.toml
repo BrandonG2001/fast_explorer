@@ -1,6 +1,6 @@
 [package]
 name = "fast_explorer"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "A fast, dual-pane file explorer inspired by Directory Opus"
 license = "MIT"
@@ -16,15 +16,28 @@ trash = "5.4"
 arboard = "3.7"
 fs4 = "1.1"
 notify = "9.0"
+# Renders PDF pages for the preview; the PDFium library itself ships beside the exe
+# (fetched by .github/scripts/fetch-pdfium.sh) and is loaded at run time.
+pdfium-render = { version = "0.9", default-features = false, features = ["image_latest", "pdfium_latest", "thread_safe"] }
 open = "5.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1.0", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+# Thumbnails: decodes JPEGs directly at 1/2, 1/4 or 1/8 scale, several times faster
+# than decoding full size and shrinking. No `rayon` feature: the thumbnail workers
+# already decode many images in parallel.
+jpeg-decoder = { version = "0.3", default-features = false }
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 
 # Not used directly: enables winit's client-side window decorations on Linux.
 # Wayland compositors such as GNOME draw no title bar for apps, so without this the
 # window has no frame and cannot be moved, resized or closed with the mouse.
 # (eframe would enable it by default, but its defaults are off to drop unused code.)
+# Loads the Everything SDK DLL at run time (Windows only), so the app still starts
+# and searches with its built-in engine when Everything is not available.
+[target.'cfg(windows)'.dependencies]
+libloading = "0.9"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
@@ -33,6 +46,7 @@ winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+egui_kittest = { version = "0.37", features = ["eframe"] }
 ron = "0.12"
 criterion = { version = "0.8", features = ["html_reports"] }
 

@@ -7,13 +7,13 @@
 #![allow(dead_code)]
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use fast_explorer::entry::{FileEntry, list_directory};
 use fast_explorer::ops::{ConflictPolicy, OpHandle, Operation, TransferKind};
-use fast_explorer::pane::Tab;
+use fast_explorer::pane::{LoadState, Tab};
 use fast_explorer::sort::SortSpec;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use tempfile::TempDir;
@@ -28,6 +28,60 @@ pub const TREE_DIRS: usize = 100;
 pub const TREE_FILES_PER_DIR: usize = 100;
 /// Files copied by the copy benchmark.
 pub const COPY_FILES: usize = 1_000;
+/// Width and height of the photo fixture: 12 megapixels, a typical camera photo.
+pub const PHOTO_SIZE: (u32, u32) = (4_000, 3_000);
+
+/// Write a zip at `path` holding `files` (name, contents), deflate-compressed.
+pub fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
+    use std::io::Write;
+    let mut writer = zip::ZipWriter::new(File::create(path).expect("create zip"));
+    for (name, contents) in files {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .expect("start zip member");
+        writer.write_all(contents).expect("write zip member");
+    }
+    writer.finish().expect("finish zip");
+}
+
+/// A zip of [`FLAT_FILES`] empty files: most at its root, every twentieth in one of
+/// [`TREE_DIRS`] folders, like a large photo or source archive.
+pub fn big_zip() -> (TempDir, PathBuf) {
+    big_zip_with(&[])
+}
+
+/// [`big_zip`] plus a [`photo`] stored as `photo.jpg`, to time thumbnails of
+/// photos inside a large archive.
+pub fn photo_zip() -> (TempDir, PathBuf) {
+    let (_photo_dir, photo) = photo();
+    let jpeg = fs::read(&photo).expect("read photo");
+    big_zip_with(&[("photo.jpg", &jpeg)])
+}
+
+/// Write the [`big_zip`] entries, then `extra` (name, contents), stored uncompressed.
+fn big_zip_with(extra: &[(&str, &[u8])]) -> (TempDir, PathBuf) {
+    use std::io::{BufWriter, Write};
+    let temp = tempfile::tempdir().expect("create temp dir");
+    let path = temp.path().join("big.zip");
+    let file = BufWriter::new(File::create(&path).expect("create zip"));
+    let mut writer = zip::ZipWriter::new(file);
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for index in 0..FLAT_FILES {
+        let name = if index % 20 == 0 {
+            format!("folder_{}/{}", index % TREE_DIRS, file_name(index))
+        } else {
+            file_name(index)
+        };
+        writer.start_file(name, stored).expect("start zip member");
+    }
+    for (name, contents) in extra {
+        writer.start_file(*name, stored).expect("start zip member");
+        writer.write_all(contents).expect("write zip member");
+    }
+    writer.finish().expect("finish zip");
+    (temp, path)
+}
 
 /// Realistic, varied name for file number `index`: mixed case, embedded numbers
 /// (so natural sorting has work to do) and several extensions.
@@ -113,9 +167,27 @@ pub fn copy_all(source: &Path, destination: &Path) {
 pub fn loaded_tab(dir: &Path, ctx: &egui::Context) -> Tab {
     let mut tab = Tab::new(dir.to_path_buf(), SortSpec::default(), true, ctx);
     let deadline = Instant::now() + Duration::from_secs(60);
-    while !tab.poll() {
+    // `poll` also reports partial results of a slow listing, so wait for the
+    // load state to settle rather than for the first change.
+    tab.poll();
+    while *tab.state() == LoadState::Loading {
+        tab.poll();
         assert!(Instant::now() < deadline, "fixture listing did not load");
         std::thread::yield_now();
     }
     tab
+}
+
+/// A 12-megapixel JPEG with a colour gradient (so it does not compress to nothing),
+/// for measuring how long a thumbnail of a typical photo takes.
+pub fn photo() -> (TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let path = dir.path().join("photo.jpg");
+    let (width, height) = PHOTO_SIZE;
+    // The gradient wraps every 256 pixels; `as u8` keeps the low 8 bits.
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([x as u8, y as u8, (x ^ y) as u8])
+    });
+    image.save(&path).expect("write photo");
+    (dir, path)
 }

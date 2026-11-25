@@ -6,11 +6,17 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::Duration;
 
-use crate::entry::{FileEntry, list_directory};
+use crate::archive;
+use crate::entry::{FileEntry, list_directory_streamed};
 use crate::error::FsResult;
 use crate::format::path_label;
 use crate::sort::{SortSpec, sort_entries};
+
+/// How often a slow listing shows what it has read so far. Quicker folders finish
+/// within it and appear all at once, sorted in the background as before.
+const STREAM_INTERVAL: Duration = Duration::from_millis(150);
 
 /// Whether a tab's listing is ready.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +54,15 @@ pub struct ViewStats {
     pub selected_dirs: usize,
     /// Total bytes of selected rows with a known size.
     pub selected_bytes: u64,
+}
+
+/// A message from a background listing.
+#[derive(Debug)]
+enum LoadMessage {
+    /// Entries read so far from a slow folder (unsorted); more follow.
+    Partial(Vec<FileEntry>),
+    /// The remaining entries, sorted; the listing is complete.
+    Done(FsResult<Listing>),
 }
 
 /// A finished background listing.
@@ -94,7 +109,15 @@ pub struct Tab {
     sort: SortSpec,
     show_hidden: bool,
     state: LoadState,
-    pending: Option<Receiver<FsResult<Listing>>>,
+    pending: Option<Receiver<LoadMessage>>,
+    /// Whether partial results of the current load are shown as they arrive (when
+    /// opening a folder) rather than held back (when refreshing one, so the shown
+    /// listing does not shrink and regrow).
+    show_partial: bool,
+    /// Whether `entries` currently holds partial results of the current load.
+    showing_partial: bool,
+    /// Partial results held back until the load completes.
+    held_back: Vec<FileEntry>,
     free_space: Option<u64>,
     renaming: Option<InlineRename>,
     restore: Restore,
@@ -125,13 +148,16 @@ impl Tab {
             show_hidden,
             state: LoadState::Loading,
             pending: None,
+            show_partial: true,
+            showing_partial: false,
+            held_back: Vec::new(),
             restore: Restore::default(),
             stats: ViewStats::default(),
             free_space: None,
             renaming: None,
             scroll_to_cursor: false,
         };
-        tab.start_load(ctx);
+        tab.start_load(true, ctx);
         tab
     }
 
@@ -249,6 +275,27 @@ impl Tab {
         self.reset_for_new_folder(None, ctx);
     }
 
+    /// Show `item` in this tab: go to its folder (if needed) and select it.
+    ///
+    /// # Arguments
+    ///
+    /// * `item` - Full path of a file or folder (e.g. a search result).
+    /// * `ctx` - egui context for the load notification.
+    pub fn reveal(&mut self, item: &Path, ctx: &egui::Context) {
+        let (Some(folder), Some(name)) = (item.parent(), item.file_name()) else {
+            return;
+        };
+        let name: Box<str> = name.to_string_lossy().into();
+        if folder != self.path {
+            let previous = std::mem::replace(&mut self.path, folder.to_path_buf());
+            self.back.push(previous);
+            self.forward.clear();
+            self.filter.clear();
+            self.renaming = None;
+        }
+        self.refresh_and_focus(&name, ctx);
+    }
+
     /// Go to the parent folder, placing the cursor on the folder we came from.
     pub fn go_up(&mut self, ctx: &egui::Context) {
         let Some(parent) = self.path.parent().map(Path::to_path_buf) else {
@@ -293,7 +340,7 @@ impl Tab {
                 .collect(),
             cursor: self.cursor_entry().map(|entry| entry.name().into()),
         };
-        self.start_load(ctx);
+        self.start_load(false, ctx);
     }
 
     /// Reload the current folder and put the cursor (and selection) on `name`,
@@ -308,7 +355,7 @@ impl Tab {
             selected: HashSet::from([name.into()]),
             cursor: Some(name.into()),
         };
-        self.start_load(ctx);
+        self.start_load(false, ctx);
     }
 
     fn reset_for_new_folder(&mut self, cursor_name: Option<Box<str>>, ctx: &egui::Context) {
@@ -318,47 +365,127 @@ impl Tab {
             selected: HashSet::new(),
             cursor: cursor_name,
         };
-        self.start_load(ctx);
+        self.start_load(true, ctx);
     }
 
     /// Spawn a background thread that lists and sorts the folder.
-    fn start_load(&mut self, ctx: &egui::Context) {
+    ///
+    /// # Arguments
+    ///
+    /// * `show_partial` - Show a slow folder's entries as they are read.
+    /// * `ctx` - egui context for the load notification.
+    fn start_load(&mut self, show_partial: bool, ctx: &egui::Context) {
         let (sender, receiver) = mpsc::channel();
         let path = self.path.clone();
         let sort = self.sort;
         // `Context` is a cheap, thread-safe handle (an `Arc` internally).
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = list_directory(&path).map(|mut entries| {
+            // Sending fails only if the tab moved on and dropped the receiver:
+            // a stale result, so it is ignored.
+            let send = |message| {
+                if sender.send(message).is_ok() {
+                    ctx.request_repaint();
+                }
+            };
+            // Inside an archive there is no free space to report: it is read-only.
+            let listed = match archive::locate(&path) {
+                Some(place) => archive::list(&place).map(|entries| (entries, None)),
+                None => list_directory_streamed(&path, STREAM_INTERVAL, |batch| {
+                    send(LoadMessage::Partial(batch));
+                })
+                .map(|entries| (entries, fs4::available_space(&path).ok())),
+            };
+            let result = listed.map(|(mut entries, free_space)| {
                 sort_entries(&mut entries, sort);
                 Listing {
                     entries,
-                    free_space: fs4::available_space(&path).ok(),
+                    free_space,
                 }
             });
-            // Fails only if the tab moved on and dropped the receiver: stale result, ignore.
-            if sender.send(result).is_ok() {
-                ctx.request_repaint();
-            }
+            send(LoadMessage::Done(result));
         });
-        // Replacing the receiver drops any older one, discarding its stale result.
+        // Replacing the receiver drops any older one, discarding its stale results.
         self.pending = Some(receiver);
         self.state = LoadState::Loading;
+        self.show_partial = show_partial;
+        self.showing_partial = false;
+        self.held_back.clear();
     }
 
-    /// Apply a finished background load, if any. Call once per frame.
+    /// Apply background load results, if any. Call once per frame.
     ///
     /// # Returns
     ///
     /// `true` if the listing changed.
     pub fn poll(&mut self) -> bool {
-        let Some(result) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) else {
-            return false;
-        };
-        self.pending = None;
+        let mut changed = false;
+        // `while let` keeps going while the pattern matches, like a Python `while`
+        // loop around a walrus assignment.
+        while let Some(message) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            changed = true;
+            match message {
+                LoadMessage::Partial(batch) => self.add_partial(batch),
+                LoadMessage::Done(result) => {
+                    self.pending = None;
+                    self.finish_load(result);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Show (or hold back) entries read so far by a slow load.
+    fn add_partial(&mut self, batch: Vec<FileEntry>) {
+        if !self.show_partial {
+            self.held_back.extend(batch);
+            return;
+        }
+        if !self.showing_partial {
+            // The first batch replaces the previous folder's listing.
+            self.entries.clear();
+            self.cursor = None;
+            self.anchor = None;
+            self.showing_partial = true;
+        }
+        self.entries.extend(batch);
+        self.resort();
+        self.rebuild_view();
+    }
+
+    /// Apply a completed load: the full listing, then the cursor and selection to
+    /// restore.
+    fn finish_load(&mut self, result: FsResult<Listing>) {
         match result {
             Ok(listing) => {
-                self.entries = listing.entries;
+                let streamed = std::mem::take(&mut self.held_back);
+                if self.showing_partial {
+                    // Keep what the user selected while the folder was loading, and
+                    // their cursor unless a specific one was asked for.
+                    let restore = &mut self.restore;
+                    restore.selected.extend(
+                        self.entries
+                            .iter()
+                            .filter(|entry| entry.is_selected())
+                            .map(|entry| entry.name().into()),
+                    );
+                    if restore.cursor.is_none() {
+                        restore.cursor = self
+                            .cursor
+                            .and_then(|index| self.entries.get(index))
+                            .map(|entry| entry.name().into());
+                    }
+                } else {
+                    self.entries.clear();
+                }
+                self.entries.extend(streamed);
+                if self.entries.is_empty() {
+                    // Nothing streamed: the listing arrived whole, already sorted.
+                    self.entries = listing.entries;
+                } else {
+                    self.entries.extend(listing.entries);
+                    sort_entries(&mut self.entries, self.sort);
+                }
                 self.free_space = listing.free_space;
                 self.state = LoadState::Ready;
             }
@@ -367,6 +494,7 @@ impl Tab {
                 self.state = LoadState::Failed(error.to_string());
             }
         }
+        self.showing_partial = false;
         let restore = std::mem::take(&mut self.restore);
         for entry in &mut self.entries {
             entry.set_selected(restore.selected.contains(entry.name()));
@@ -377,7 +505,6 @@ impl Tab {
         self.anchor = self.cursor;
         self.rebuild_view();
         self.scroll_to_cursor = true;
-        true
     }
 
     /// Recompute visible rows and stats after the filter or hidden-file setting changed.
@@ -410,14 +537,20 @@ impl Tab {
 
     /// Re-sort the listing, keeping the cursor and selection on the same entries.
     pub fn set_sort(&mut self, sort: SortSpec) {
-        let cursor_name: Option<Box<str>> = self.cursor_entry().map(|entry| entry.name().into());
         self.sort = sort;
-        sort_entries(&mut self.entries, sort);
+        self.resort();
+        self.rebuild_view();
+        self.scroll_to_cursor = true;
+    }
+
+    /// Sort the entries by the current order, keeping the cursor on the same entry
+    /// (the selection travels with the entries themselves).
+    fn resort(&mut self) {
+        let cursor_name: Option<Box<str>> = self.cursor_entry().map(|entry| entry.name().into());
+        sort_entries(&mut self.entries, self.sort);
         self.cursor = cursor_name
             .and_then(|name| self.entries.iter().position(|entry| *entry.name() == *name));
         self.anchor = self.cursor;
-        self.rebuild_view();
-        self.scroll_to_cursor = true;
     }
 
     /// Position of an entry index within `visible` (binary search: `visible` is ascending).
@@ -702,10 +835,11 @@ impl Pane {
 ///
 /// # Returns
 ///
-/// `path` itself if it is a folder, otherwise its nearest existing ancestor.
+/// `path` itself if it is a folder (or a place in an archive), otherwise its
+/// nearest existing ancestor.
 pub fn nearest_folder(path: &Path) -> PathBuf {
     path.ancestors()
-        .find(|ancestor| ancestor.is_dir())
+        .find(|ancestor| archive::is_browsable(ancestor))
         .map_or_else(home_dir, Path::to_path_buf)
 }
 
@@ -726,7 +860,10 @@ mod tests {
     /// Poll until the background load finishes (bounded so a bug cannot hang the suite).
     fn wait_loaded(tab: &mut Tab) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !tab.poll() {
+        // `poll` also reports partial results, so wait for the state to settle.
+        tab.poll();
+        while *tab.state() == LoadState::Loading {
+            tab.poll();
             assert!(Instant::now() < deadline, "listing did not load in time");
             thread::yield_now();
         }
@@ -749,6 +886,64 @@ mod tests {
             .iter()
             .map(|&i| tab.entries()[i].name())
             .collect()
+    }
+
+    fn listing(entries: Vec<FileEntry>) -> LoadMessage {
+        LoadMessage::Done(Ok(Listing {
+            entries,
+            free_space: None,
+        }))
+    }
+
+    #[test]
+    fn slow_folders_show_entries_while_loading() {
+        use crate::entry::tests::file_entry;
+        let (_temp, mut tab, ctx) = fixture();
+        tab.go_up(&ctx);
+        tab.restore = Restore::default();
+        let (sender, receiver) = mpsc::channel();
+        tab.pending = Some(receiver);
+        sender
+            .send(LoadMessage::Partial(vec![
+                file_entry("z.txt", 1),
+                file_entry("m.txt", 1),
+            ]))
+            .expect("send");
+        tab.poll();
+        // The new folder's first entries replace the old listing, sorted.
+        assert_eq!(visible_names(&tab), ["m.txt", "z.txt"]);
+        assert_eq!(tab.state(), &LoadState::Loading);
+        // A selection made while loading survives the final listing.
+        let z = tab.visible()[1];
+        tab.select(z, SelectMode::Replace);
+        sender
+            .send(listing(vec![file_entry("a.txt", 1)]))
+            .expect("send");
+        tab.poll();
+        assert_eq!(visible_names(&tab), ["a.txt", "m.txt", "z.txt"]);
+        assert_eq!(tab.state(), &LoadState::Ready);
+        assert_eq!(tab.cursor_entry().map(FileEntry::name), Some("z.txt"));
+        assert_eq!(tab.stats().selected, 1);
+    }
+
+    #[test]
+    fn refreshes_hold_partial_results_back() {
+        use crate::entry::tests::file_entry;
+        let (_temp, mut tab, ctx) = fixture();
+        tab.refresh(&ctx);
+        let (sender, receiver) = mpsc::channel();
+        tab.pending = Some(receiver);
+        sender
+            .send(LoadMessage::Partial(vec![file_entry("new.txt", 1)]))
+            .expect("send");
+        tab.poll();
+        // The old listing stays whole while the refresh is still reading.
+        assert_eq!(visible_names(&tab), ["sub", "a.txt", "b.txt", "c.log"]);
+        sender
+            .send(listing(vec![file_entry("old.txt", 1)]))
+            .expect("send");
+        tab.poll();
+        assert_eq!(visible_names(&tab), ["new.txt", "old.txt"]);
     }
 
     #[test]
@@ -912,6 +1107,18 @@ mod tests {
         other.insert_tab(0, moved);
         assert_eq!(other.tabs().len(), 2);
         assert_eq!(other.tab().path(), temp.path().join("sub"));
+    }
+
+    #[test]
+    fn reveal_goes_to_the_folder_and_selects_the_item() {
+        let (temp, mut tab, ctx) = fixture();
+        fs::write(temp.path().join("sub").join("inner.txt"), b"x").expect("write");
+        tab.reveal(&temp.path().join("sub").join("inner.txt"), &ctx);
+        wait_loaded(&mut tab);
+        assert_eq!(tab.path(), temp.path().join("sub"));
+        assert_eq!(tab.cursor_entry().map(FileEntry::name), Some("inner.txt"));
+        assert_eq!(tab.stats().selected, 1);
+        assert!(tab.can_go_back(), "revealing records history");
     }
 
     #[test]

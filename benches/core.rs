@@ -9,12 +9,17 @@
 mod support;
 
 use std::hint::black_box;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
+use fast_explorer::archive;
 use fast_explorer::entry::list_directory;
 use fast_explorer::ops::tree_totals;
+use fast_explorer::preview::decode_thumbnail;
+use fast_explorer::search::{Matcher, Scope, built_in_search};
 use fast_explorer::sort::{SortColumn, SortSpec, natural_cmp, sort_entries};
+use fast_explorer::thumbnails::THUMBNAIL_SIDE;
 
 /// Reading a large folder: the cost behind every navigation.
 fn bench_listing(c: &mut Criterion) {
@@ -112,6 +117,52 @@ fn bench_folder_sizes(c: &mut Criterion) {
     group.finish();
 }
 
+/// The built-in search (used on Linux, and on Windows without Everything) over a
+/// tree of 100 folders and 10,000 files.
+fn bench_search(c: &mut Criterion) {
+    let tree = support::nested_tree();
+    let scope = Scope::Folder(tree.path().to_path_buf());
+    let matcher = Matcher::new("file_1");
+    let mut group = c.benchmark_group("search");
+    group.throughput(Throughput::Elements(
+        (support::TREE_DIRS * support::TREE_FILES_PER_DIR) as u64,
+    ));
+    group.bench_function("built_in_10k_files", |b| {
+        b.iter(|| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            built_in_search(&matcher, &scope, &sender, &AtomicBool::new(false));
+            drop(sender);
+            black_box(receiver.iter().map(|batch| batch.len()).sum::<usize>())
+        });
+    });
+    group.finish();
+}
+
+/// One thumbnail of a 12-megapixel JPEG (decoding dominates).
+fn bench_thumbnail(c: &mut Criterion) {
+    let (_dir, photo) = support::photo();
+    let mut group = c.benchmark_group("thumbnail");
+    group.sample_size(20);
+    group.bench_function("jpeg_12mp", |b| {
+        b.iter(|| black_box(decode_thumbnail(&photo, THUMBNAIL_SIDE)));
+    });
+    let (_zip_dir, zip) = support::photo_zip();
+    let zipped = zip.join("photo.jpg");
+    group.bench_function("jpeg_12mp_in_20k_zip", |b| {
+        b.iter(|| black_box(decode_thumbnail(&zipped, THUMBNAIL_SIDE)));
+    });
+    group.finish();
+}
+
+/// Listing the root of a 20,000-file zip from its central directory.
+fn bench_archive_listing(c: &mut Criterion) {
+    let (_dir, path) = support::big_zip();
+    let place = archive::locate(&path).expect("an archive");
+    c.bench_function("archive/list_20k_zip", |b| {
+        b.iter(|| black_box(archive::list(&place).expect("list the archive")));
+    });
+}
+
 /// Copying many small files through the background operation path.
 fn bench_copy(c: &mut Criterion) {
     let source = support::copy_source();
@@ -137,6 +188,9 @@ criterion_group!(
     bench_natural_cmp,
     bench_filter,
     bench_folder_sizes,
+    bench_search,
+    bench_thumbnail,
+    bench_archive_listing,
     bench_copy
 );
 criterion_main!(benches);

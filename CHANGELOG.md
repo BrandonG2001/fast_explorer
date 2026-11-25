@@ -6,11 +6,105 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-25
+
+### Added
+
+- GUI tests with egui_kittest (`tests/gui.rs`): the real app is driven headlessly
+  through its accessibility tree (listing, quick filter, new folder, inline rename
+  confirm and cancel, settings window).
+
+- Search (Ctrl+Shift+F, or the toolbar): a panel under the listers that finds files
+  by words or wildcards (`*.rs`, `img_??.jpg`) in the current folder tree or
+  everywhere. On Windows it queries Everything when Everything is running (thousands
+  of results in milliseconds); otherwise a built-in parallel search walks the tree.
+  Results stream in, are capped at 10,000, and clicking one reveals it in the lister.
+- "Get sizes" is quick, then checked: folder sizes from Everything's index (when
+  "Index folder size" is enabled) appear at once, then every folder is measured in
+  the background and any size that differs by more than 0.5% is corrected, with the
+  status bar saying how many were.
+- Search results that no longer exist on disk (an out-of-date index) are dropped.
+- Batch rename (Ctrl+Shift+R, or the row menu) for the selection: find and replace
+  (optionally case-sensitive) or a template with `[N]` counter, `[S]` name, `[E]`
+  extension and `[F]` full name. A live preview flags invalid, duplicate and
+  already-taken names; renaming goes through temporary names so swaps work, rolls
+  back on failure, and is undone with one Ctrl+Z.
+- Layout menu: stack the listers (one above the other) instead of side by side,
+  put the sidebar on the right, put the preview pane at the bottom, and save the
+  whole arrangement (panels, placement and tabs) as a named layout to switch back to
+  later. Each panel placement remembers its own size.
+- PDF previews: the preview pane renders a PDF's first page with PDFium (Chrome's PDF
+  engine), shipped with every package (pinned release, SHA-256 verified, with all of
+  its component licenses in `licenses/pdfium`).
+- Windows packages include the Everything SDK DLL (MIT licensed, signed by voidtools).
+- Custom keyboard shortcuts: the Help window (now F1, "Shortcuts") lists every
+  command and lets you record new keys, remove them, or reset to the defaults. Taking
+  a combination from another command moves it and says so. Menus, buttons and the
+  list all show the current keys, and changes are saved with the settings.
+- Thumbnails view (Alt+T, or the toolbar), remembered per folder; subfolders follow
+  their nearest switched parent (details when there is none), so a photo folder and
+  everything under it use tiles while its parent keeps details: a grid of tiles showing a
+  picture of each image and the first page of each PDF, with large glyphs for
+  everything else. Tiles select, open, drag, drop, rename and have the same menus as
+  table rows; arrow keys move by tile and by row. Thumbnails are decoded on
+  background threads, only for tiles on screen (scrolling past thousands of photos
+  queues nothing), and cached (up to 600) until the file changes.
+- JPEG thumbnails decode at reduced scale: a 12-megapixel photo takes 18 ms instead
+  of 37 ms (new benchmark and a 100 ms performance budget).
+- Custom toolbar: Layout > Customize toolbar chooses which command buttons the
+  toolbar shows and in what order.
+- Installers: a Windows setup program (per-user by default, no administrator
+  prompt; Start menu entry and uninstaller) and Debian packages for x86-64 and
+  ARM64 (menu entry, icon, `fast-explorer` command). Releases smoke-test both by
+  installing, checking and uninstalling them. The window now reports the
+  `fast-explorer` app id, so Linux desktops show its menu icon for it; settings
+  stay where they were.
+- Zip archives open like folders (Enter or double-click), read-only. Only the zip's
+  table of contents is read, so a 20,000-file archive opens in about 15 ms (new
+  benchmark and a 150 ms performance budget); folder sizes inside show at once.
+  Copy files and folders out with F5, paste or drag (decompressed in parallel, with
+  the usual conflict handling); opening a file extracts it to a private temp folder
+  that is removed when the app closes. Moving, renaming, deleting or adding items
+  inside an archive is refused with a message, and names that would escape the
+  destination folder (`../`) are never extracted.
+- Previews and thumbnails work inside zip archives: images, PDFs and text are read
+  straight from the archive into memory. The archive read last stays open (until it
+  changes on disk), so a grid of photo tiles reads its table of contents once; a
+  12-megapixel photo's thumbnail takes 14 ms inside a 20,000-file zip, as on disk
+  (new benchmark and performance budget).
+- Thumbnails and image previews read each file in one go rather than in small
+  pieces: a 12-megapixel photo's thumbnail now takes 14 ms instead of 18 ms.
+
+### Fixed
+
+- An empty search query no longer lists every file (with Everything) or nothing
+  (built-in): it simply does not search.
+- The preview pane no longer shrinks to one line when nothing is selected.
+- Images whose extension does not match their content (e.g. a PNG named `.jpg`)
+  now preview: the format is recognised from the file itself.
+- The preview pane at the bottom no longer creeps up to the top of the window while
+  showing a file: it grew by a few pixels on every repaint.
+- The toolbar's theme selector had no accessible name (screen readers announced an
+  unnamed combo box); it is now labelled "Theme".
+
 ### Changed
+
+- Shortcuts are matched most-modifiers-first, so a Shift or Ctrl+Shift combination
+  can never be shadowed by the same key without Shift, whatever the user binds.
 
 - The sort performance budget allows 250 ms on CI (still 150 ms locally): GitHub's
   shared Windows runners measured identical code at 63-158 ms, which could block a
   release on runner noise alone.
+
+- Slow folders (network shares, huge folders on spinning disks) fill in while they
+  load: entries read so far appear every 150 ms, sorted, and can be selected right
+  away. Folders read within 150 ms still appear all at once, so opening a local
+  20,000-file folder is unchanged (16 ms). Refreshes keep the current listing until
+  the new one is complete, so it never shrinks and regrows.
+- The sidebar's folder tree reads expanded folders in the background (with a
+  spinner) instead of on the UI thread, so expanding a slow network folder no
+  longer freezes the window. It also reads only entry types, skipping the
+  per-file `stat` call a full listing makes on Linux.
 
 ## [0.3.0] - 2026-11-24
 

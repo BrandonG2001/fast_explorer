@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use egui::{Context, DragAndDrop, Modifiers, Response, Stroke, StrokeKind, vec2};
 
+use crate::archive;
 use crate::ops::TransferKind;
 
 /// The files being dragged inside the app (the drag-and-drop payload).
@@ -139,7 +140,8 @@ pub fn drop_target(response: &Response, destination: &Path, highlight: bool) -> 
 /// * `source` - One of the dropped items.
 /// * `destination` - The folder they were dropped into.
 pub fn drop_kind(modifiers: Modifiers, source: &Path, destination: &Path) -> TransferKind {
-    if modifiers.command {
+    // Items in an archive can only be copied out of it (archives are read-only).
+    if modifiers.command || archive::locate(source).is_some() {
         TransferKind::Copy
     } else if modifiers.shift || same_volume(source, destination) {
         TransferKind::Move

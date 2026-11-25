@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use egui::collapsing_header::CollapsingState;
 
 use crate::dnd::{self, DropRequest, DropState};
-use crate::entry::{FileEntry, list_directory};
+use crate::entry::list_subfolders;
 use crate::format::path_label;
 use crate::sort::natural_cmp;
 
@@ -30,8 +30,12 @@ pub struct Sidebar {
     roots: Vec<PathBuf>,
     roots_pending: Option<Receiver<Vec<PathBuf>>>,
     /// `Arc<[PathBuf]>` lets a frame hold a cheap reference-counted copy of a
-    /// child list while recursing, without cloning every path.
-    children: HashMap<PathBuf, Arc<[PathBuf]>>,
+    /// child list while recursing, without cloning every path. `None` while the
+    /// folder is still being read in the background.
+    children: HashMap<PathBuf, Option<Arc<[PathBuf]>>>,
+    /// Background reads of expanded folders report here: (folder, its sub-folders).
+    loaded_sender: Sender<(PathBuf, Arc<[PathBuf]>)>,
+    loaded: Receiver<(PathBuf, Arc<[PathBuf]>)>,
     /// The folder the tree was last expanded to.
     synced_to: PathBuf,
 }
@@ -51,10 +55,13 @@ impl Sidebar {
                 ctx.request_repaint();
             }
         });
+        let (loaded_sender, loaded) = mpsc::channel();
         Self {
             roots: Vec::new(),
             roots_pending: Some(receiver),
             children: HashMap::new(),
+            loaded_sender,
+            loaded,
             synced_to: PathBuf::new(),
         }
     }
@@ -98,6 +105,7 @@ impl Sidebar {
             self.roots = roots;
             self.roots_pending = None;
         }
+        self.receive_loaded();
         if self.synced_to != current {
             expand_to(ui.ctx(), current);
             self.synced_to = current.to_path_buf();
@@ -159,19 +167,46 @@ impl Sidebar {
                 }
             })
             .body(|ui| {
+                // A slow folder (a network share, a sleeping disk) is read in the
+                // background, so expanding it never freezes the window.
                 let children = match self.children.get(path) {
-                    Some(children) => Arc::clone(children),
+                    Some(Some(children)) => Arc::clone(children),
+                    Some(None) => return ui.spinner(),
                     None => {
-                        let children = read_subfolders(path);
-                        self.children
-                            .insert(path.to_path_buf(), Arc::clone(&children));
-                        children
+                        self.load_children(path, ui.ctx());
+                        return ui.spinner();
                     }
                 };
                 for child in children.iter() {
                     self.tree_node(ui, child, current, action);
                 }
+                ui.response()
             });
+    }
+
+    /// Start reading `folder`'s sub-folders in the background.
+    fn load_children(&mut self, folder: &Path, ctx: &egui::Context) {
+        self.children.insert(folder.to_path_buf(), None);
+        let folder = folder.to_path_buf();
+        let sender = self.loaded_sender.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let children = read_subfolders(&folder);
+            // The receiver lives as long as the sidebar; a failed send means shutdown.
+            if sender.send((folder, children)).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Store finished background reads, unless the folder was invalidated since
+    /// (it is then read again the next time it is shown).
+    fn receive_loaded(&mut self) {
+        for (folder, children) in self.loaded.try_iter() {
+            if let Some(slot) = self.children.get_mut(&folder) {
+                *slot = Some(children);
+            }
+        }
     }
 }
 
@@ -190,23 +225,24 @@ fn expand_to(ctx: &egui::Context, path: &Path) {
     }
 }
 
-/// Non-hidden sub-folders of `path`, naturally sorted.
+/// Non-hidden sub-folders of `path`, naturally sorted (an unreadable folder has none).
 fn read_subfolders(path: &Path) -> Arc<[PathBuf]> {
-    let mut folders: Vec<FileEntry> = list_directory(path)
+    // Sort on lower-cased names computed once each, not once per comparison.
+    let mut folders: Vec<(String, std::ffi::OsString)> = list_subfolders(path)
         .unwrap_or_default()
         .into_iter()
-        .filter(|entry| entry.is_dir() && !entry.is_hidden())
+        .map(|name| (name.to_string_lossy().to_lowercase(), name))
         .collect();
-    folders.sort_unstable_by(|a, b| natural_cmp(a.name_lower(), b.name_lower()));
+    folders.sort_unstable_by(|a, b| natural_cmp(&a.0, &b.0));
     folders
-        .iter()
-        .map(|entry| path.join(entry.os_name()))
+        .into_iter()
+        .map(|(_, name)| path.join(name))
         .collect()
 }
 
 /// Drive letters that exist on Windows.
 #[cfg(windows)]
-fn discover_roots() -> Vec<PathBuf> {
+pub fn discover_roots() -> Vec<PathBuf> {
     (b'A'..=b'Z')
         .map(|letter| PathBuf::from(format!("{}:\\", char::from(letter))))
         .filter(|root| root.exists())
@@ -215,7 +251,7 @@ fn discover_roots() -> Vec<PathBuf> {
 
 /// The file-system root and the home folder on Unix-like systems.
 #[cfg(not(windows))]
-fn discover_roots() -> Vec<PathBuf> {
+pub fn discover_roots() -> Vec<PathBuf> {
     vec![PathBuf::from("/"), crate::pane::home_dir()]
 }
 
@@ -237,6 +273,40 @@ mod tests {
         let folders = read_subfolders(temp.path());
         let names: Vec<String> = folders.iter().map(|p| path_label(p)).collect();
         assert_eq!(names, ["Dir1", "dir2", "dir10"]);
+    }
+
+    #[test]
+    fn expanded_folders_load_in_the_background() {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        fs::create_dir(temp.path().join("child")).expect("create dir");
+        let ctx = egui::Context::default();
+        let mut sidebar = Sidebar::new(&ctx);
+        sidebar.load_children(temp.path(), &ctx);
+        assert_eq!(sidebar.children.get(temp.path()), Some(&None));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while sidebar.children.get(temp.path()) == Some(&None) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "sub-folders never loaded"
+            );
+            thread::yield_now();
+            sidebar.receive_loaded();
+        }
+        let loaded = sidebar.children[temp.path()].clone().expect("loaded");
+        assert_eq!(&*loaded, [temp.path().join("child")]);
+    }
+
+    #[test]
+    fn results_for_invalidated_folders_are_dropped() {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let ctx = egui::Context::default();
+        let mut sidebar = Sidebar::new(&ctx);
+        sidebar
+            .loaded_sender
+            .send((temp.path().to_path_buf(), Arc::from([])))
+            .expect("send");
+        sidebar.receive_loaded();
+        assert!(sidebar.children.is_empty());
     }
 
     #[test]

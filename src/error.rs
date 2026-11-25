@@ -39,6 +39,24 @@ pub enum FsError {
     #[error("cannot create link '{0}': Windows needs Developer Mode or admin rights for links")]
     SymlinkPrivilege(PathBuf),
 
+    /// An archive could not be opened, read or decompressed.
+    #[error("cannot read archive '{path}': {source}")]
+    Archive {
+        /// The archive file.
+        path: PathBuf,
+        /// What the zip reader reported.
+        #[source]
+        source: zip::result::ZipError,
+    },
+
+    /// A change was asked of something inside an archive, which is browsed read-only.
+    #[error("'{0}' is inside an archive, which is read-only")]
+    ReadOnlyArchive(PathBuf),
+
+    /// An archive member's name would land outside the folder it is extracted to.
+    #[error("unsafe name in archive {0}")]
+    UnsafeArchiveName(String),
+
     /// Moving items to the recycle bin / trash failed.
     #[error("move to trash failed: {0}")]
     Trash(#[from] trash::Error),

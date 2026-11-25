@@ -1,9 +1,11 @@
 //! User settings persisted between sessions by eframe's storage.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::command::{Command, KeyOverride};
 use crate::ops::ConflictPolicy;
 use crate::pane::home_dir;
 use crate::sort::SortColumn;
@@ -15,6 +17,77 @@ pub const MIN_ZOOM: f32 = 0.5;
 pub const MAX_ZOOM: f32 = 3.0;
 /// Range of the text size setting, as a multiple of egui's default sizes.
 pub const TEXT_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.75..=2.0;
+/// The toolbar's command buttons until the user customizes them.
+pub const DEFAULT_TOOLBAR: [Command; 5] = [
+    Command::Search,
+    Command::Undo,
+    Command::Refresh,
+    Command::SwapPanes,
+    Command::AddFavorite,
+];
+
+/// How a lister shows a folder's contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FolderView {
+    /// A table of names, sizes and dates.
+    #[default]
+    Details,
+    /// A grid of picture tiles.
+    Thumbnails,
+}
+
+/// How the two listers are arranged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Split {
+    /// Left and right.
+    #[default]
+    SideBySide,
+    /// One above the other.
+    Stacked,
+}
+
+/// Which side of the window the sidebar sits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SidebarSide {
+    /// Left of the listers.
+    #[default]
+    Left,
+    /// Right of the listers.
+    Right,
+}
+
+/// Where the preview pane sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PreviewPlace {
+    /// Right of the listers.
+    #[default]
+    Right,
+    /// Below the listers.
+    Bottom,
+}
+
+/// A named arrangement of the window: which panels show and where, and the tabs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedLayout {
+    /// The name shown in the Layout menu.
+    pub name: String,
+    /// Two listers or one.
+    pub dual_pane: bool,
+    /// Side by side or stacked.
+    pub split: Split,
+    /// Whether the sidebar shows.
+    pub show_sidebar: bool,
+    /// Which side the sidebar is on.
+    pub sidebar_side: SidebarSide,
+    /// Whether the preview pane shows.
+    pub show_preview: bool,
+    /// Where the preview pane is.
+    pub preview_place: PreviewPlace,
+    /// Tab folders for the two listers.
+    pub tabs: [Vec<PathBuf>; 2],
+    /// Active tab of each lister.
+    pub active_tabs: [usize; 2],
+}
 
 /// Everything remembered between runs.
 ///
@@ -53,6 +126,22 @@ pub struct Settings {
     pub start_folder: Option<PathBuf>,
     /// Text size as a multiple of the default (independent of zoom).
     pub text_scale: f32,
+    /// How the two listers are arranged.
+    pub split: Split,
+    /// Which side the sidebar is on.
+    pub sidebar_side: SidebarSide,
+    /// Where the preview pane is.
+    pub preview_place: PreviewPlace,
+    /// Layouts the user saved, in menu order.
+    pub layouts: Vec<SavedLayout>,
+    /// The user's changes to the default keyboard shortcuts.
+    pub key_overrides: Vec<KeyOverride>,
+    /// The toolbar's command buttons, in order.
+    pub toolbar: Vec<Command>,
+    /// Views the user chose for folders. A folder not listed uses the view of its
+    /// nearest listed parent, or [`FolderView::Details`] when there is none; only
+    /// choices that differ from what the folder would inherit are kept.
+    pub folder_views: BTreeMap<PathBuf, FolderView>,
 }
 
 /// The user-editable preferences, as shown in the settings window.
@@ -71,6 +160,99 @@ pub struct Preferences {
 }
 
 impl Settings {
+    /// The view a folder inherits: the choice for it or its nearest parent.
+    ///
+    /// # Arguments
+    ///
+    /// * `folder` - Where to start looking; `ancestors()` yields the folder
+    ///   itself first, then each parent up to the root.
+    fn inherited_view(&self, folder: Option<&Path>) -> FolderView {
+        folder
+            .into_iter()
+            .flat_map(Path::ancestors)
+            .find_map(|ancestor| self.folder_views.get(ancestor).copied())
+            .unwrap_or_default()
+    }
+
+    /// Whether `folder` is shown as thumbnails rather than the detail table.
+    ///
+    /// # Arguments
+    ///
+    /// * `folder` - The folder a lister is showing.
+    pub fn shows_thumbnails(&self, folder: &Path) -> bool {
+        self.inherited_view(Some(folder)) == FolderView::Thumbnails
+    }
+
+    /// Switch `folder` (and the subfolders that follow it) between thumbnails
+    /// and the detail table, remembering the choice for the next visit and run.
+    ///
+    /// # Arguments
+    ///
+    /// * `folder` - The folder a lister is showing.
+    pub fn toggle_thumbnails(&mut self, folder: &Path) {
+        let view = match self.inherited_view(Some(folder)) {
+            FolderView::Details => FolderView::Thumbnails,
+            FolderView::Thumbnails => FolderView::Details,
+        };
+        // A choice equal to the parent's adds nothing, so it is dropped; this
+        // also keeps switching back and forth from growing the saved list.
+        if view == self.inherited_view(folder.parent()) {
+            self.folder_views.remove(folder);
+        } else {
+            self.folder_views.insert(folder.to_path_buf(), view);
+        }
+    }
+
+    /// Snapshot the current arrangement under `name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The layout's name.
+    /// * `tabs` - The listers' current tab folders.
+    /// * `active_tabs` - Each lister's active tab.
+    pub fn capture_layout(
+        &self,
+        name: String,
+        tabs: [Vec<PathBuf>; 2],
+        active_tabs: [usize; 2],
+    ) -> SavedLayout {
+        SavedLayout {
+            name,
+            dual_pane: self.dual_pane,
+            split: self.split,
+            show_sidebar: self.show_sidebar,
+            sidebar_side: self.sidebar_side,
+            show_preview: self.show_preview,
+            preview_place: self.preview_place,
+            tabs,
+            active_tabs,
+        }
+    }
+
+    /// Save `layout`, replacing a saved layout with the same name (ignoring case).
+    pub fn save_layout(&mut self, layout: SavedLayout) {
+        match self
+            .layouts
+            .iter_mut()
+            .find(|saved| saved.name.eq_ignore_ascii_case(&layout.name))
+        {
+            Some(saved) => *saved = layout,
+            None => self.layouts.push(layout),
+        }
+    }
+
+    /// Switch to `layout`: its panels, placement and tabs.
+    pub fn apply_layout(&mut self, layout: &SavedLayout) {
+        self.dual_pane = layout.dual_pane;
+        self.split = layout.split;
+        self.show_sidebar = layout.show_sidebar;
+        self.sidebar_side = layout.sidebar_side;
+        self.show_preview = layout.show_preview;
+        self.preview_place = layout.preview_place;
+        self.tabs.clone_from(&layout.tabs);
+        self.active_tabs = layout.active_tabs;
+    }
+
     /// The current preferences, for editing in the settings window.
     pub fn preferences(&self) -> Preferences {
         Preferences {
@@ -163,6 +345,13 @@ impl Default for Settings {
             confirm_trash: true,
             start_folder: None,
             text_scale: 1.0,
+            split: Split::default(),
+            sidebar_side: SidebarSide::default(),
+            preview_place: PreviewPlace::default(),
+            layouts: Vec::new(),
+            key_overrides: Vec::new(),
+            toolbar: DEFAULT_TOOLBAR.to_vec(),
+            folder_views: BTreeMap::new(),
         }
     }
 }
@@ -170,6 +359,39 @@ impl Default for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnails_are_remembered_per_folder() {
+        let mut settings = Settings::default();
+        let pictures = Path::new("pictures");
+        let screenshots = pictures.join("screenshots");
+        settings.toggle_thumbnails(&screenshots);
+        assert!(settings.shows_thumbnails(&screenshots));
+        // The parent keeps the detail table.
+        assert!(!settings.shows_thumbnails(pictures));
+        settings.toggle_thumbnails(&screenshots);
+        assert!(!settings.shows_thumbnails(&screenshots));
+        assert!(settings.folder_views.is_empty());
+    }
+
+    #[test]
+    fn subfolders_follow_their_nearest_chosen_parent() {
+        let mut settings = Settings::default();
+        let photos = Path::new("photos");
+        let trip = photos.join("trip");
+        let scans = trip.join("scans");
+        let deep = scans.join("2024");
+        settings.toggle_thumbnails(photos);
+        assert!(settings.shows_thumbnails(&deep));
+        // A subfolder can opt out, and its own subfolders follow it.
+        settings.toggle_thumbnails(&scans);
+        assert!(settings.shows_thumbnails(&trip));
+        assert!(!settings.shows_thumbnails(&deep));
+        // Switching it back matches the parent again, so nothing is kept for it.
+        settings.toggle_thumbnails(&scans);
+        assert!(settings.shows_thumbnails(&deep));
+        assert_eq!(settings.folder_views.len(), 1);
+    }
 
     #[test]
     fn defaults_are_dark_dual_pane_at_home() {
@@ -195,6 +417,34 @@ mod tests {
         preferences.start_folder = "/definitely/not/here".to_owned();
         assert!(settings.apply_preferences(preferences).is_err());
         assert_eq!(settings.start_folder, Some(std::env::temp_dir()), "kept");
+    }
+
+    #[test]
+    fn layouts_save_by_name_and_restore() {
+        let mut settings = Settings {
+            split: Split::Stacked,
+            sidebar_side: SidebarSide::Right,
+            ..Settings::default()
+        };
+        let tabs = [
+            vec![PathBuf::from("/a")],
+            vec![PathBuf::from("/b"), PathBuf::from("/c")],
+        ];
+        let work = settings.capture_layout("Work".to_owned(), tabs.clone(), [0, 1]);
+        settings.save_layout(work);
+
+        settings.split = Split::SideBySide;
+        let replaced = settings.capture_layout("WORK".to_owned(), tabs.clone(), [0, 0]);
+        settings.save_layout(replaced);
+        assert_eq!(settings.layouts.len(), 1, "same name (any case) replaces");
+
+        let saved = settings.layouts[0].clone();
+        settings.split = Split::Stacked;
+        settings.tabs = [Vec::new(), Vec::new()];
+        settings.apply_layout(&saved);
+        assert_eq!(settings.split, Split::SideBySide);
+        assert_eq!(settings.sidebar_side, SidebarSide::Right);
+        assert_eq!(settings.tabs, tabs);
     }
 
     #[test]

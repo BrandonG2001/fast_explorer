@@ -1,18 +1,150 @@
-//! Modal dialogs: copy/move, conflicts, delete confirmation, new folder and help.
+//! Modal dialogs: copy/move, conflicts, delete confirmation, new folder, settings,
+//! keyboard shortcuts and the toolbar.
 
+use std::borrow::Cow;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use egui::{Key, TextEdit, Ui};
+use egui::{Event, Key, KeyboardShortcut, TextEdit, Ui};
 
-use crate::command::SHORTCUTS;
+use crate::batch_rename::{Rule, check, new_names};
+use crate::command::{
+    Command, KeyOverride, Keymap, reset_shortcut, set_shortcut, shortcut_from_keys,
+};
 use crate::format::{format_size, format_time, path_label};
 use crate::ops::{ConflictPolicy, ConflictQuestion, Resolution, TransferKind};
-use crate::settings::{Preferences, TEXT_SCALE_RANGE};
+use crate::settings::{DEFAULT_TOOLBAR, Preferences, TEXT_SCALE_RANGE};
 use crate::theme::Theme;
 
 /// Maximum number of item names listed in confirmation dialogs.
 const MAX_LISTED: usize = 8;
+/// Rows shown in the batch-rename preview (all items are still checked and renamed).
+const MAX_PREVIEW: usize = 200;
+
+/// The shortcut editor's state: the overrides being edited, and the command waiting
+/// for its new keys, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShortcutEditor {
+    /// The edited overrides; saved only when the dialog is confirmed.
+    overrides: Vec<KeyOverride>,
+    /// The command whose new keys are being recorded.
+    capturing: Option<Command>,
+    /// What the last change did to another command, if anything.
+    note: Option<String>,
+}
+
+impl ShortcutEditor {
+    /// Start editing `overrides` (a copy of the saved ones).
+    pub fn new(overrides: Vec<KeyOverride>) -> Self {
+        Self {
+            overrides,
+            ..Self::default()
+        }
+    }
+
+    /// The edited overrides, to save.
+    pub fn into_overrides(self) -> Vec<KeyOverride> {
+        self.overrides
+    }
+
+    /// Bind `shortcut` to the command being recorded; Escape alone cancels.
+    ///
+    /// # Arguments
+    ///
+    /// * `shortcut` - The keys just pressed.
+    /// * `describe` - Turns a shortcut into display text (e.g. "Ctrl+R").
+    fn record(
+        &mut self,
+        shortcut: KeyboardShortcut,
+        describe: impl Fn(&KeyboardShortcut) -> String,
+    ) {
+        let Some(command) = self.capturing.take() else {
+            return;
+        };
+        if shortcut == KeyboardShortcut::new(egui::Modifiers::NONE, Key::Escape) {
+            return;
+        }
+        let previous = Keymap::new(&self.overrides).command(shortcut);
+        self.note = previous
+            .filter(|&owner| owner != command)
+            .map(|owner| format!("{} was taken from {}", describe(&shortcut), owner.label()));
+        set_shortcut(&mut self.overrides, command, Some(shortcut));
+    }
+}
+
+/// The batch-rename dialog's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchRename {
+    /// Folder containing the items.
+    pub dir: PathBuf,
+    /// Current names, in lister order.
+    pub originals: Vec<OsString>,
+    /// Use the template instead of find and replace.
+    pub use_template: bool,
+    /// Text to find.
+    pub find: String,
+    /// Replacement text.
+    pub replace: String,
+    /// Whether find is case-sensitive.
+    pub match_case: bool,
+    /// Template such as `[S]_[N].[E]`.
+    pub pattern: String,
+    /// First number for `[N]`.
+    pub start: u64,
+    /// Minimum digits for `[N]`.
+    pub digits: usize,
+}
+
+impl BatchRename {
+    /// A dialog for renaming `originals` in `dir`.
+    ///
+    /// # Arguments
+    ///
+    /// * `dir` - Folder containing the items.
+    /// * `originals` - Current names, in the order they will be numbered.
+    pub fn new(dir: PathBuf, originals: Vec<OsString>) -> Self {
+        Self {
+            dir,
+            originals,
+            use_template: false,
+            find: String::new(),
+            replace: String::new(),
+            match_case: false,
+            pattern: "[S]_[N].[E]".to_owned(),
+            start: 1,
+            digits: 2,
+        }
+    }
+
+    /// The rule the current settings describe.
+    pub fn rule(&self) -> Rule {
+        if self.use_template {
+            Rule::Template {
+                pattern: self.pattern.clone(),
+                start: self.start,
+                digits: self.digits,
+            }
+        } else {
+            Rule::Replace {
+                find: self.find.clone(),
+                replace: self.replace.clone(),
+                match_case: self.match_case,
+            }
+        }
+    }
+
+    /// The proposed new names, one per original.
+    pub fn proposed(&self) -> Vec<String> {
+        let names: Vec<Cow<'_, str>> = self
+            .originals
+            .iter()
+            .map(|name| name.to_string_lossy())
+            .collect();
+        let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+        new_names(&names, &self.rule())
+    }
+}
 
 /// A dialog awaiting the user's answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,8 +193,14 @@ pub enum Dialog {
     },
     /// The settings window.
     Settings(Preferences),
-    /// Keyboard shortcut reference.
-    Help,
+    /// Rename many items at once.
+    BatchRename(Box<BatchRename>),
+    /// Name the current layout to save it.
+    SaveLayout(String),
+    /// View and change the keyboard shortcuts.
+    Shortcuts(Box<ShortcutEditor>),
+    /// Choose and order the toolbar's command buttons.
+    Toolbar(Vec<Command>),
 }
 
 /// The result of showing a dialog for one frame.
@@ -110,7 +248,10 @@ impl Dialog {
             Self::Conflict { merge: true, .. } => "Folder already exists".to_owned(),
             Self::Conflict { merge: false, .. } => "File already exists".to_owned(),
             Self::Settings(_) => "Settings".to_owned(),
-            Self::Help => "Keyboard shortcuts".to_owned(),
+            Self::BatchRename(rename) => format!("Rename {} item(s)", rename.originals.len()),
+            Self::SaveLayout(_) => "Save layout".to_owned(),
+            Self::Shortcuts(_) => "Keyboard shortcuts".to_owned(),
+            Self::Toolbar(_) => "Customize toolbar".to_owned(),
         }
     }
 
@@ -165,7 +306,7 @@ impl Dialog {
         if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
             return DialogOutcome::Confirmed;
         }
-        if !matches!(self, Self::Help) && ui.button("Cancel").clicked() {
+        if ui.button("Cancel").clicked() {
             return DialogOutcome::Cancelled;
         }
         DialogOutcome::Pending
@@ -230,9 +371,99 @@ impl Dialog {
                 ui.checkbox(apply_to_all, "Apply to all remaining conflicts");
             }
             Self::Settings(preferences) => settings_grid(ui, preferences),
-            Self::Help => help_grid(ui),
+            Self::BatchRename(rename) => batch_rename_form(ui, rename),
+            Self::SaveLayout(name) => {
+                ui.label("Layout name (an existing name is replaced):");
+                focused_text_edit(ui, name);
+            }
+            Self::Shortcuts(editor) => shortcut_editor(ui, editor),
+            Self::Toolbar(commands) => toolbar_editor(ui, commands),
         }
     }
+}
+
+/// A text box announced (and found by tests) under the visible label `label`.
+fn labelled_text_edit(ui: &mut Ui, label: &str, text: &mut String) -> egui::Response {
+    let label = ui.label(label);
+    ui.add(TextEdit::singleline(text).desired_width(220.0))
+        .labelled_by(label.id)
+}
+
+/// The batch-rename form and its live preview.
+fn batch_rename_form(ui: &mut Ui, rename: &mut BatchRename) {
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut rename.use_template, false, "Find and replace");
+        ui.radio_value(&mut rename.use_template, true, "Template");
+    });
+    egui::Grid::new("batch_rename")
+        .num_columns(2)
+        .show(ui, |ui| {
+            if rename.use_template {
+                labelled_text_edit(ui, "Template", &mut rename.pattern);
+                ui.end_row();
+                ui.label("Start at");
+                ui.add(egui::DragValue::new(&mut rename.start));
+                ui.end_row();
+                ui.label("Digits");
+                ui.add(egui::DragValue::new(&mut rename.digits).range(1..=9));
+                ui.end_row();
+                ui.weak("Tokens");
+                ui.weak("[N] number, [S] name, [E] extension, [F] full name");
+            } else {
+                let find = labelled_text_edit(ui, "Find", &mut rename.find);
+                if ui.memory(|memory| memory.focused().is_none()) {
+                    find.request_focus();
+                }
+                ui.end_row();
+                labelled_text_edit(ui, "Replace with", &mut rename.replace);
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut rename.match_case, "Match case");
+            }
+            ui.end_row();
+        });
+    ui.separator();
+    let proposed = rename.proposed();
+    let problems = check(&rename.dir, &rename.originals, &proposed);
+    let count = problems.iter().flatten().count();
+    if count > 0 {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("{count} name(s) need fixing before renaming"),
+        );
+    }
+    egui::ScrollArea::vertical()
+        .max_height(260.0)
+        .show(ui, |ui| {
+            egui::Grid::new("batch_rename_preview")
+                .striped(true)
+                .show(ui, |ui| {
+                    for ((original, new), problem) in rename
+                        .originals
+                        .iter()
+                        .zip(&proposed)
+                        .zip(&problems)
+                        .take(MAX_PREVIEW)
+                    {
+                        ui.label(original.to_string_lossy());
+                        ui.weak("->");
+                        match problem {
+                            Some(problem) => ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                format!("{new}  ({})", problem.label()),
+                            ),
+                            None => ui.label(new.as_str()),
+                        };
+                        ui.end_row();
+                    }
+                });
+            if rename.originals.len() > MAX_PREVIEW {
+                ui.weak(format!(
+                    "... and {} more",
+                    rename.originals.len() - MAX_PREVIEW
+                ));
+            }
+        });
 }
 
 /// The settings window's form.
@@ -319,15 +550,83 @@ fn list_names(ui: &mut Ui, paths: &[PathBuf]) {
     }
 }
 
-/// Two-column table of every shortcut, generated from the shortcut table itself.
-fn help_grid(ui: &mut Ui) {
+/// The keys pressed this frame, taken from the input so they do nothing else (Enter
+/// does not confirm the dialog, Escape does not close it).
+fn take_pressed_shortcut(ui: &Ui) -> Option<KeyboardShortcut> {
+    ui.input_mut(|input| {
+        let index = input.events.iter().position(|event| {
+            matches!(
+                event,
+                Event::Key {
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        })?;
+        match input.events.remove(index) {
+            Event::Key { key, modifiers, .. } => Some(shortcut_from_keys(modifiers, key)),
+            _ => None,
+        }
+    })
+}
+
+/// Every command with its keys. Clicking the keys records new ones; "Reset" goes back
+/// to the default and "No shortcut" (while recording) removes them.
+fn shortcut_editor(ui: &mut Ui, editor: &mut ShortcutEditor) {
+    if editor.capturing.is_some()
+        && let Some(shortcut) = take_pressed_shortcut(ui)
+    {
+        let ctx = ui.ctx().clone();
+        editor.record(shortcut, |shortcut| ctx.format_shortcut(shortcut));
+    }
+    let keymap = Keymap::new(&editor.overrides);
+    match editor.capturing {
+        Some(command) => ui.strong(format!(
+            "Press the new keys for {} (Escape cancels)",
+            command.label()
+        )),
+        None => ui.label("Click a command's keys to change them."),
+    };
+    if let Some(note) = &editor.note {
+        ui.colored_label(ui.visuals().warn_fg_color, note.as_str());
+    }
+    let mut action = None;
     egui::ScrollArea::vertical()
         .max_height(420.0)
         .show(ui, |ui| {
             egui::Grid::new("shortcuts").striped(true).show(ui, |ui| {
-                for (shortcut, command) in SHORTCUTS {
-                    ui.monospace(ui.ctx().format_shortcut(shortcut));
+                for command in Command::ALL {
                     ui.label(command.label());
+                    let recording = editor.capturing == Some(command);
+                    let keys = if recording {
+                        "Press keys...".to_owned()
+                    } else {
+                        let keys: Vec<String> = keymap
+                            .shortcuts(command)
+                            .map(|shortcut| ui.ctx().format_shortcut(&shortcut))
+                            .collect();
+                        if keys.is_empty() {
+                            "None".to_owned()
+                        } else {
+                            keys.join(", ")
+                        }
+                    };
+                    if ui.selectable_label(recording, keys).clicked() {
+                        action = Some((command, ShortcutAction::Record));
+                    }
+                    ui.horizontal(|ui| {
+                        if recording && ui.button("No shortcut").clicked() {
+                            action = Some((command, ShortcutAction::Remove));
+                        }
+                        let overridden = editor
+                            .overrides
+                            .iter()
+                            .any(|existing| existing.command == command);
+                        if overridden && ui.button("Reset").clicked() {
+                            action = Some((command, ShortcutAction::Reset));
+                        }
+                    });
                     ui.end_row();
                 }
                 for (keys, description) in [
@@ -337,12 +636,94 @@ fn help_grid(ui: &mut Ui) {
                     ("Ctrl+click", "Toggle selection"),
                     ("Type letters", "Jump to name"),
                 ] {
-                    ui.monospace(keys);
                     ui.label(description);
+                    ui.monospace(keys);
                     ui.end_row();
                 }
             });
         });
+    let Some((command, action)) = action else {
+        return;
+    };
+    editor.note = None;
+    match action {
+        ShortcutAction::Record => editor.capturing = Some(command),
+        ShortcutAction::Remove => {
+            editor.capturing = None;
+            set_shortcut(&mut editor.overrides, command, None);
+        }
+        ShortcutAction::Reset => {
+            editor.capturing = None;
+            reset_shortcut(&mut editor.overrides, command);
+        }
+    }
+}
+
+/// What a click in the shortcut editor asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShortcutAction {
+    /// Record new keys.
+    Record,
+    /// Remove the command's keys.
+    Remove,
+    /// Go back to the default keys.
+    Reset,
+}
+
+/// Columns in the toolbar editor's grid of commands.
+const TOOLBAR_GRID_COLUMNS: usize = 4;
+
+/// The toolbar's buttons in order (each movable left or right), and every command as
+/// a checkbox: ticking adds it at the end, unticking removes it.
+fn toolbar_editor(ui: &mut Ui, commands: &mut Vec<Command>) {
+    ui.label("Toolbar buttons, left to right:");
+    let mut moved = None;
+    egui::Grid::new("toolbar_order")
+        .striped(true)
+        .show(ui, |ui| {
+            let last = commands.len().saturating_sub(1);
+            for (index, command) in commands.iter().enumerate() {
+                ui.label(command.label());
+                if ui
+                    .add_enabled(index > 0, egui::Button::new("Left"))
+                    .clicked()
+                {
+                    moved = Some((index, index - 1));
+                }
+                if ui
+                    .add_enabled(index < last, egui::Button::new("Right"))
+                    .clicked()
+                {
+                    moved = Some((index, index + 1));
+                }
+                ui.end_row();
+            }
+        });
+    if let Some((from, to)) = moved {
+        commands.swap(from, to);
+    }
+    ui.separator();
+    ui.label("Show on the toolbar:");
+    let mut toggled = None;
+    egui::Grid::new("toolbar_commands").show(ui, |ui| {
+        for (index, command) in Command::ALL.into_iter().enumerate() {
+            let mut shown = commands.contains(&command);
+            if ui.checkbox(&mut shown, command.label()).changed() {
+                toggled = Some((command, shown));
+            }
+            if index % TOOLBAR_GRID_COLUMNS == TOOLBAR_GRID_COLUMNS - 1 {
+                ui.end_row();
+            }
+        }
+    });
+    match toggled {
+        Some((command, true)) => commands.push(command),
+        Some((command, false)) => commands.retain(|&shown| shown != command),
+        None => {}
+    }
+    if ui.button("Reset to default").clicked() {
+        *commands = DEFAULT_TOOLBAR.to_vec();
+    }
 }
 
 #[cfg(test)]
@@ -390,9 +771,33 @@ mod tests {
     }
 
     #[test]
+    fn recording_keys_rebinds_and_reports_what_was_taken() {
+        let f5 = KeyboardShortcut::new(egui::Modifiers::NONE, Key::F5);
+        let describe = |shortcut: &KeyboardShortcut| format!("{:?}", shortcut.logical_key);
+        let mut editor = ShortcutEditor::new(Vec::new());
+        editor.capturing = Some(Command::Refresh);
+        editor.record(f5, describe);
+        assert_eq!(
+            Keymap::new(&editor.overrides).command(f5),
+            Some(Command::Refresh)
+        );
+        assert_eq!(editor.note.as_deref(), Some("F5 was taken from Copy"));
+        assert_eq!(editor.capturing, None);
+
+        // Escape cancels recording without changing anything.
+        editor.capturing = Some(Command::Search);
+        let before = editor.overrides.clone();
+        editor.record(
+            KeyboardShortcut::new(egui::Modifiers::NONE, Key::Escape),
+            describe,
+        );
+        assert_eq!(editor.into_overrides(), before);
+    }
+
+    #[test]
     fn dialog_stays_open_without_input() {
         let ctx = egui::Context::default();
-        let mut dialog = Dialog::Help;
+        let mut dialog = Dialog::Shortcuts(Box::default());
         let mut outcome = DialogOutcome::Cancelled;
         // `run_ui` drives one headless egui frame, letting us exercise UI code in tests.
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {

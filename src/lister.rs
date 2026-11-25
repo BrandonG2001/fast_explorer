@@ -1,17 +1,26 @@
 //! Drawing one lister pane: tab strip, navigation and path bar, quick filter,
-//! the file table and a status line.
+//! the file table (or thumbnail grid) and a status line.
 
 use std::path::{Path, PathBuf};
 
-use egui::{Align, Color32, Key, Layout, RichText, Sense, Stroke, TextEdit, Ui, vec2};
+use egui::{
+    Align, Color32, Key, Layout, Rect, Response, RichText, Sense, Stroke, TextEdit, Ui, UiBuilder,
+    Vec2, pos2, vec2,
+};
 use egui_extras::{Column, TableBuilder};
 
-use crate::command::Command;
+use crate::archive;
+use crate::command::{Command, Keymap};
 use crate::dnd::{self, DraggedItems, DraggedTab, DropRequest, DropState, TabMove};
 use crate::entry::{FileEntry, LinkKind};
 use crate::format::{format_size, path_label};
 use crate::pane::{InlineRename, LoadState, Pane, SelectMode, Tab};
+use crate::preview::has_thumbnail;
 use crate::sort::{SortColumn, move_column, toggle_column};
+use crate::thumbnails::{THUMBNAIL_SIDE, Thumbnails};
+
+/// Space around a thumbnail inside its tile, in points.
+const TILE_PADDING: f32 = 6.0;
 
 /// What happened in a lister this frame that the app must handle.
 #[derive(Debug)]
@@ -32,6 +41,8 @@ pub struct ListerOutput {
     pub columns: Option<Vec<SortColumn>>,
     /// A tab dropped onto this lister's tab strip.
     pub tab_move: Option<TabMove>,
+    /// Tiles per row when showing thumbnails (for Up/Down to move by a row).
+    pub grid_columns: Option<usize>,
 }
 
 /// Colours, flags and layout the lister needs from the app.
@@ -46,6 +57,8 @@ pub struct ListerStyle<'a> {
     pub folder_color: Color32,
     /// Visible columns, in order.
     pub columns: &'a [SortColumn],
+    /// Shortcuts shown beside menu entries.
+    pub keymap: &'a Keymap,
 }
 
 /// The table's sizing rule for each column: Name takes the remaining width.
@@ -69,6 +82,8 @@ fn column_spec(column: SortColumn) -> Column {
 /// * `pane` - The pane's state.
 /// * `pane_index` - 0 or 1; keeps widget ids unique between the two listers.
 /// * `style` - Active flag and theme colours.
+/// * `thumbnails` - The thumbnail cache, when this lister shows thumbnails instead of
+///   the detail table.
 ///
 /// # Returns
 ///
@@ -78,6 +93,7 @@ pub fn show_lister(
     pane: &mut Pane,
     pane_index: usize,
     style: ListerStyle,
+    thumbnails: Option<&mut Thumbnails>,
 ) -> ListerOutput {
     let mut output = ListerOutput {
         activated: ui.rect_contains_pointer(ui.max_rect())
@@ -89,6 +105,7 @@ pub fn show_lister(
         rename: None,
         columns: None,
         tab_move: None,
+        grid_columns: None,
     };
     // Registered before the content, so rows and buttons drawn later sit on top of it:
     // it only receives clicks on empty space, and accepts drops into this folder.
@@ -104,7 +121,7 @@ pub fn show_lister(
             Command::SelectAll,
             Command::Refresh,
         ] {
-            if menu_button(ui, command) {
+            if menu_button(ui, style.keymap, command) {
                 output.command = Some(command);
             }
         }
@@ -127,12 +144,19 @@ pub fn show_lister(
                 // whatever height remains above it.
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     status_line(ui, pane.tab());
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        // Scroll sideways when the columns are wider than the lister.
-                        egui::ScrollArea::horizontal()
-                            .id_salt("table_columns")
-                            .auto_shrink(false)
-                            .show(ui, |ui| file_table(ui, pane.tab_mut(), style, &mut output));
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| match thumbnails {
+                        Some(thumbnails) => {
+                            thumbnail_grid(ui, pane.tab_mut(), style, thumbnails, &mut output);
+                        }
+                        None => {
+                            // Scroll sideways when the columns are wider than the lister.
+                            egui::ScrollArea::horizontal()
+                                .id_salt("table_columns")
+                                .auto_shrink(false)
+                                .show(ui, |ui| {
+                                    file_table(ui, pane.tab_mut(), style, &mut output);
+                                });
+                        }
                     });
                 });
             });
@@ -258,7 +282,7 @@ fn path_bar(ui: &mut Ui, pane: &mut Pane, output: &mut ListerOutput) {
             let target = PathBuf::from(text.trim());
             pane.path_edit = None;
             if submitted {
-                if target.is_dir() {
+                if archive::is_browsable(&target) {
                     pane.tab_mut().navigate(target, ui.ctx());
                 } else {
                     output.error = Some(format!("Not a folder: {}", target.display()));
@@ -326,6 +350,14 @@ fn filter_bar(ui: &mut Ui, pane: &mut Pane) {
 fn paint_icon(ui: &mut Ui, entry: &FileEntry, folder_color: Color32) {
     let size = ui.text_style_height(&egui::TextStyle::Body);
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    paint_glyph(ui, rect, entry, folder_color);
+}
+
+/// Paint a folder or file glyph filling the square `rect` (any size).
+fn paint_glyph(ui: &Ui, rect: Rect, entry: &FileEntry, folder_color: Color32) {
+    let size = rect.width();
+    // Line widths grow with the glyph, so large tiles do not get hairlines.
+    let line = (size / 16.0).max(1.0);
     let painter = ui.painter();
     if entry.is_dir() {
         let body = rect
@@ -342,14 +374,14 @@ fn paint_icon(ui: &mut Ui, entry: &FileEntry, folder_color: Color32) {
         painter.rect_stroke(
             page,
             1.0,
-            Stroke::new(1.0, ui.visuals().weak_text_color()),
+            Stroke::new(line, ui.visuals().weak_text_color()),
             egui::StrokeKind::Inside,
         );
     }
     if entry.link() != LinkKind::NotLink {
         // A small arrow in the corner marks a shortcut / symbolic link.
         let corner = rect.left_bottom() + vec2(size * 0.05, -size * 0.05);
-        let stroke = Stroke::new(1.5, ui.visuals().strong_text_color());
+        let stroke = Stroke::new(line * 1.5, ui.visuals().strong_text_color());
         painter.line_segment([corner, corner + vec2(size * 0.4, -size * 0.4)], stroke);
         painter.line_segment(
             [
@@ -384,19 +416,271 @@ fn paint_sort_arrow(ui: &Ui, rect: egui::Rect, descending: bool) {
     ));
 }
 
-/// The virtualized file table: only rows on screen are laid out each frame.
-fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut ListerOutput) {
-    if let LoadState::Failed(message) = tab.state() {
-        ui.colored_label(ui.visuals().error_fg_color, message);
-    }
+/// How a plain click selects, from the modifiers held: Shift extends, Ctrl toggles.
+fn click_mode(ui: &Ui) -> SelectMode {
     let modifiers = ui.input(|input| input.modifiers);
-    let select_mode = if modifiers.shift {
+    if modifiers.shift {
         SelectMode::Range
     } else if modifiers.command {
         SelectMode::Toggle
     } else {
         SelectMode::Replace
+    }
+}
+
+/// The colour of an entry's name: folders, hidden items and broken links differ.
+fn name_color(visuals: &egui::Visuals, entry: &FileEntry, folder_color: Color32) -> Color32 {
+    if entry.link() == LinkKind::Broken {
+        return visuals.error_fg_color;
+    }
+    // The "strong" text colour reads better than egui's default grey in dark themes.
+    let color = if entry.is_dir() {
+        folder_color
+    } else {
+        visuals.strong_text_color()
     };
+    if entry.is_hidden() {
+        color.gamma_multiply(0.55)
+    } else {
+        color
+    }
+}
+
+/// What the table rows and thumbnail tiles share for handling clicks and drags.
+struct Items<'a> {
+    entries: &'a [FileEntry],
+    /// Indices into `entries`, in display order.
+    visible: &'a [usize],
+    folder: &'a Path,
+    /// How a plain click selects this frame.
+    select_mode: SelectMode,
+    /// Whether something is being dragged (folders then act as drop targets).
+    dragging: bool,
+    keymap: &'a Keymap,
+}
+
+/// Clicks, drags, drops and the context menu on one row or tile.
+///
+/// # Arguments
+///
+/// * `response` - The row's or tile's interaction.
+/// * `entry_index` - Which entry it shows.
+/// * `items` - The listing it belongs to.
+/// * `clicked` - Set to the entry and selection mode when it is clicked.
+/// * `output` - Receives the command, drop or other result.
+fn item_events(
+    response: &Response,
+    entry_index: usize,
+    items: &Items<'_>,
+    clicked: &mut Option<(usize, SelectMode)>,
+    output: &mut ListerOutput,
+) {
+    let entry = &items.entries[entry_index];
+    if response.double_clicked() {
+        *clicked = Some((entry_index, SelectMode::Replace));
+        output.command = Some(Command::Open);
+    } else if response.clicked() {
+        *clicked = Some((entry_index, items.select_mode));
+    } else if response.secondary_clicked() && !entry.is_selected() {
+        *clicked = Some((entry_index, SelectMode::Replace));
+    }
+    if response.drag_started() {
+        // Drag the selection if this item is part of it, else just this item.
+        let paths = if entry.is_selected() {
+            items
+                .visible
+                .iter()
+                .map(|&index| &items.entries[index])
+                .filter(|entry| entry.is_selected())
+                .map(|entry| items.folder.join(entry.os_name()))
+                .collect()
+        } else {
+            *clicked = Some((entry_index, SelectMode::Replace));
+            vec![items.folder.join(entry.os_name())]
+        };
+        response.dnd_set_drag_payload(DraggedItems::new(paths));
+    }
+    if items.dragging && entry.is_dir() {
+        let target = items.folder.join(entry.os_name());
+        if let DropState::Dropped(request) = dnd::drop_target(response, &target, true) {
+            output.drop = Some(request);
+        }
+    }
+    response.context_menu(|ui| {
+        if let Some(command) = context_menu(ui, items.keymap, entry.is_dir()) {
+            output.command = Some(command);
+        }
+    });
+}
+
+/// The vertical scroll offset that brings row `row` (of height `row_height`) into a
+/// viewport of `viewport` points, moving as little as possible from `current`.
+fn offset_showing_row(row: usize, row_height: f32, viewport: f32, current: f32) -> f32 {
+    let top = row as f32 * row_height;
+    let bottom = top + row_height;
+    if top < current || row_height > viewport {
+        top
+    } else if bottom > current + viewport {
+        bottom - viewport
+    } else {
+        current
+    }
+}
+
+/// The thumbnail view: a virtualized grid of tiles (picture or glyph, name below).
+fn thumbnail_grid(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    style: ListerStyle,
+    thumbnails: &mut Thumbnails,
+    output: &mut ListerOutput,
+) {
+    if let LoadState::Failed(message) = tab.state() {
+        ui.colored_label(ui.visuals().error_fg_color, message);
+    }
+    let side = THUMBNAIL_SIDE as f32;
+    let label_height = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+    let tile = vec2(side, side + label_height) + Vec2::splat(2.0 * TILE_PADDING);
+    // `as usize` on a float truncates toward zero (like Python's `int()`).
+    let columns = ((ui.available_width() / tile.x) as usize).max(1);
+    output.grid_columns = Some(columns);
+
+    let id_salt = "thumbnail_grid";
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink(false);
+    let cursor_position = tab
+        .take_scroll_request()
+        .then(|| {
+            tab.cursor()
+                .and_then(|c| tab.visible().binary_search(&c).ok())
+        })
+        .flatten();
+    if let Some(position) = cursor_position {
+        let current = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(id_salt))
+            .map_or(0.0, |state| state.clamped_offset().y);
+        let row = position / columns;
+        scroll = scroll.vertical_scroll_offset(offset_showing_row(
+            row,
+            tile.y,
+            ui.available_height(),
+            current,
+        ));
+    }
+
+    let mut renaming = tab.take_rename();
+    let mut rename_finished = false;
+    let mut clicked = None;
+    let items = Items {
+        entries: tab.entries(),
+        visible: tab.visible(),
+        folder: tab.path(),
+        select_mode: click_mode(ui),
+        dragging: DraggedItems::is_being_dragged(ui.ctx()),
+        keymap: style.keymap,
+    };
+    let cursor = tab.cursor();
+    let rows = items.visible.len().div_ceil(columns);
+    ui.scope(|ui| {
+        // Tiles carry their own padding; spacing would also break `show_rows`' maths.
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        scroll.show_rows(ui, tile.y, rows, |ui, row_range| {
+            for row in row_range {
+                ui.horizontal(|ui| {
+                    for &entry_index in items.visible.iter().skip(row * columns).take(columns) {
+                        let entry = &items.entries[entry_index];
+                        let (rect, response) =
+                            ui.allocate_exact_size(tile, Sense::click_and_drag());
+                        let visuals = ui.visuals();
+                        if entry.is_selected() {
+                            ui.painter()
+                                .rect_filled(rect, 4.0, visuals.selection.bg_fill);
+                        } else if response.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                4.0,
+                                visuals.widgets.hovered.weak_bg_fill,
+                            );
+                        }
+                        if style.is_active && cursor == Some(entry_index) {
+                            let stroke = Stroke::new(1.0, visuals.strong_text_color());
+                            ui.painter()
+                                .rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
+                        }
+                        let picture = Rect::from_min_size(
+                            rect.min + Vec2::splat(TILE_PADDING),
+                            Vec2::splat(side),
+                        );
+                        let path = items.folder.join(entry.os_name());
+                        let texture = (!entry.is_dir() && has_thumbnail(&path))
+                            .then(|| thumbnails.get(&path, entry.modified()))
+                            .flatten();
+                        match texture {
+                            Some(texture) => {
+                                // Thumbnails are at most `side` pixels; small images
+                                // stay small rather than being blown up.
+                                let size = texture.size_vec2().min(Vec2::splat(side));
+                                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                                ui.painter().image(
+                                    texture.id(),
+                                    Rect::from_center_size(picture.center(), size),
+                                    uv,
+                                    Color32::WHITE,
+                                );
+                            }
+                            None => {
+                                let glyph = picture.shrink(side * 0.2);
+                                paint_glyph(ui, glyph, entry, style.folder_color);
+                            }
+                        }
+                        let label = Rect::from_min_size(
+                            pos2(picture.min.x, picture.max.y + 2.0),
+                            vec2(side, label_height),
+                        );
+                        match renaming.as_mut() {
+                            Some(rename) if rename.original == entry.os_name() => {
+                                let mut child = ui.new_child(
+                                    UiBuilder::new()
+                                        .id_salt(("tile_rename", entry_index))
+                                        .max_rect(label),
+                                );
+                                if let Some(name) = rename_box(&mut child, rename) {
+                                    rename_finished = true;
+                                    output.rename =
+                                        name.map(|name| (rename.original.clone(), name));
+                                }
+                            }
+                            _ => {
+                                let color = name_color(ui.visuals(), entry, style.folder_color);
+                                ui.put(
+                                    label,
+                                    egui::Label::new(RichText::new(entry.name()).color(color))
+                                        .selectable(false)
+                                        .truncate(),
+                                );
+                            }
+                        }
+                        item_events(&response, entry_index, &items, &mut clicked, output);
+                    }
+                });
+            }
+        });
+    });
+    // Keep the rename going unless it just finished (confirmed or cancelled).
+    if let Some(rename) = renaming.filter(|_| !rename_finished) {
+        tab.put_rename(rename);
+    }
+    if let Some((entry_index, mode)) = clicked {
+        tab.select(entry_index, mode);
+    }
+}
+
+/// The virtualized file table: only rows on screen are laid out each frame.
+fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut ListerOutput) {
+    if let LoadState::Failed(message) = tab.state() {
+        ui.colored_label(ui.visuals().error_fg_color, message);
+    }
+    let select_mode = click_mode(ui);
     let row_height = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
     let scroll_to = tab
         .take_scroll_request()
@@ -410,12 +694,11 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
     let mut clicked: Option<(usize, SelectMode)> = None;
     let mut new_sort = None;
     let cursor_painter = ui.painter().clone();
-    // The "strong" text colour reads better than egui's default grey in dark themes.
-    let file_color = ui.visuals().strong_text_color();
-    let error_color = ui.visuals().error_fg_color;
+    let cursor_stroke = Stroke::new(1.0, ui.visuals().strong_text_color());
+    // Cloned so rows can colour names without borrowing `ui` inside the table.
+    let visuals = ui.visuals().clone();
     let mut renaming = tab.take_rename();
     let mut rename_finished = false;
-    let cursor_stroke = Stroke::new(1.0, file_color);
     // Joining folder paths for every row is only worth it while something is dragged.
     let dragging = DraggedItems::is_being_dragged(ui.ctx());
     let folder = tab.path().to_path_buf();
@@ -459,27 +742,19 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
             }
         })
         .body(|body| {
-            let entries = tab.entries();
-            let visible = tab.visible();
-            body.rows(row_height, visible.len(), |mut row| {
-                let entry_index = visible[row.index()];
-                let entry = &entries[entry_index];
+            let items = Items {
+                entries: tab.entries(),
+                visible: tab.visible(),
+                folder: &folder,
+                select_mode,
+                dragging,
+                keymap: style.keymap,
+            };
+            body.rows(row_height, items.visible.len(), |mut row| {
+                let entry_index = items.visible[row.index()];
+                let entry = &items.entries[entry_index];
                 row.set_selected(entry.is_selected());
-                let text_color = if entry.is_dir() {
-                    style.folder_color
-                } else {
-                    file_color
-                };
-                let text_color = if entry.is_hidden() {
-                    text_color.gamma_multiply(0.55)
-                } else {
-                    text_color
-                };
-                let text_color = if entry.link() == LinkKind::Broken {
-                    error_color
-                } else {
-                    text_color
-                };
+                let text_color = name_color(&visuals, entry, style.folder_color);
                 for &column in style.columns {
                     row.col(|ui| match column {
                         SortColumn::Name => {
@@ -516,41 +791,7 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
                         egui::StrokeKind::Inside,
                     );
                 }
-                if response.double_clicked() {
-                    clicked = Some((entry_index, SelectMode::Replace));
-                    output.command = Some(Command::Open);
-                } else if response.clicked() {
-                    clicked = Some((entry_index, select_mode));
-                } else if response.secondary_clicked() && !entry.is_selected() {
-                    clicked = Some((entry_index, SelectMode::Replace));
-                }
-                if response.drag_started() {
-                    // Drag the selection if this row is part of it, else just this row.
-                    let paths = if entry.is_selected() {
-                        visible
-                            .iter()
-                            .map(|&index| &entries[index])
-                            .filter(|entry| entry.is_selected())
-                            .map(|entry| folder.join(entry.os_name()))
-                            .collect()
-                    } else {
-                        clicked = Some((entry_index, SelectMode::Replace));
-                        vec![folder.join(entry.os_name())]
-                    };
-                    response.dnd_set_drag_payload(DraggedItems::new(paths));
-                }
-                if dragging && entry.is_dir() {
-                    let target = folder.join(entry.os_name());
-                    if let DropState::Dropped(request) = dnd::drop_target(&response, &target, true)
-                    {
-                        output.drop = Some(request);
-                    }
-                }
-                response.context_menu(|ui| {
-                    if let Some(command) = context_menu(ui, entry.is_dir()) {
-                        output.command = Some(command);
-                    }
-                });
+                item_events(&response, entry_index, &items, &mut clicked, output);
             });
         });
 
@@ -653,9 +894,9 @@ fn column_menu(
 }
 
 /// A menu entry labelled with a command and its shortcut; `true` when clicked.
-fn menu_button(ui: &mut Ui, command: Command) -> bool {
-    let shortcut = command
-        .shortcut()
+fn menu_button(ui: &mut Ui, keymap: &Keymap, command: Command) -> bool {
+    let shortcut = keymap
+        .shortcut(command)
         .map(|shortcut| ui.ctx().format_shortcut(&shortcut))
         .unwrap_or_default();
     let clicked = ui
@@ -677,7 +918,7 @@ fn cell_text(ui: &mut Ui, text: &str, color: Color32) {
 }
 
 /// The right-click menu for rows.
-fn context_menu(ui: &mut Ui, is_dir: bool) -> Option<Command> {
+fn context_menu(ui: &mut Ui, keymap: &Keymap, is_dir: bool) -> Option<Command> {
     let mut commands = vec![Command::Open];
     if is_dir {
         commands.push(Command::OpenInOtherPane);
@@ -688,6 +929,7 @@ fn context_menu(ui: &mut Ui, is_dir: bool) -> Option<Command> {
         Command::Copy,
         Command::Move,
         Command::Rename,
+        Command::BatchRename,
         Command::Trash,
         Command::Delete,
         Command::CopyPath,
@@ -697,7 +939,7 @@ fn context_menu(ui: &mut Ui, is_dir: bool) -> Option<Command> {
     }
     commands
         .into_iter()
-        .find(|&command| menu_button(ui, command))
+        .find(|&command| menu_button(ui, keymap, command))
 }
 
 /// "N items | M selected (size)" plus loading state.
@@ -726,6 +968,31 @@ fn status_line(ui: &mut Ui, tab: &Tab) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_to_a_row_moves_as_little_as_possible() {
+        // Rows of 100 points in a 250-point viewport scrolled to 300.
+        assert_eq!(
+            offset_showing_row(4, 100.0, 250.0, 300.0),
+            300.0,
+            "already visible"
+        );
+        assert_eq!(
+            offset_showing_row(1, 100.0, 250.0, 300.0),
+            100.0,
+            "above: align top"
+        );
+        assert_eq!(
+            offset_showing_row(7, 100.0, 250.0, 300.0),
+            550.0,
+            "below: align bottom"
+        );
+        assert_eq!(
+            offset_showing_row(7, 300.0, 250.0, 0.0),
+            2100.0,
+            "taller than view"
+        );
+    }
 
     #[test]
     fn rename_preselects_the_name_without_extension() {

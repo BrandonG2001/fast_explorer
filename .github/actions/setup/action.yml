@@ -25,6 +25,18 @@ runs:
           libxkbcommon-dev libwayland-dev \
           libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
 
+    # PDFium for PDF previews: tests render PDFs with it, and release packages ship it.
+    - name: Fetch PDFium
+      shell: bash
+      run: |
+        case "${{ runner.os }}-${{ runner.arch }}" in
+          Windows-X64) platform=win-x64 ;;
+          Linux-X64)   platform=linux-x64 ;;
+          Linux-ARM64) platform=linux-arm64 ;;
+          *) echo "::error::no PDFium build for ${{ runner.os }}-${{ runner.arch }}"; exit 1 ;;
+        esac
+        .github/scripts/fetch-pdfium.sh "$platform"
+
     # Caches ~/.cargo and target/ keyed on Cargo.lock, so unchanged dependencies
     # are not rebuilt on every run.
     - uses: Swatinem/rust-cache@v2

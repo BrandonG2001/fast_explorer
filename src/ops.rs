@@ -21,6 +21,7 @@ use std::time::Duration;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use serde::{Deserialize, Serialize};
 
+use crate::archive::{self, Archive, Member};
 use crate::error::{FsError, FsResult};
 
 /// How often a worker waiting for a conflict answer checks for cancellation.
@@ -137,6 +138,21 @@ impl UndoEntry {
         Self {
             label: format!("rename of '{name}'"),
             items: vec![MovedItem { original, current }],
+        }
+    }
+
+    /// An undo entry for a batch rename.
+    ///
+    /// # Arguments
+    ///
+    /// * `renamed` - `(original path, new path)` for each renamed item.
+    pub fn renames(renamed: Vec<(PathBuf, PathBuf)>) -> Self {
+        Self {
+            label: format!("rename of {} item(s)", renamed.len()),
+            items: renamed
+                .into_iter()
+                .map(|(original, current)| MovedItem { original, current })
+                .collect(),
         }
     }
 
@@ -661,17 +677,67 @@ fn resolve_merged_file<'a>(
     }
 }
 
-/// Copy or move every source into `destination`.
+/// Where one transfer source comes from.
+enum Source {
+    /// A file or folder on disk.
+    Disk,
+    /// An item inside an archive, copied out by extracting it.
+    Packed(Packed),
+}
+
+/// An archive item to extract: the open archive and the item's members.
+struct Packed {
+    archive: Archive,
+    members: Vec<Member>,
+}
+
+/// Work out what transferring `source` involves and how much it is.
+fn plan_source(source: &Path, kind: TransferKind) -> FsResult<(Source, TreeTotals)> {
+    let Some(place) = archive::locate(source) else {
+        return Ok((Source::Disk, tree_totals(source)));
+    };
+    if kind == TransferKind::Move {
+        return Err(FsError::ReadOnlyArchive(source.to_path_buf()));
+    }
+    let archive = Archive::open(place.archive())?;
+    let members = archive.members(place.inner())?;
+    let totals = members
+        .iter()
+        .filter(|member| !member.is_dir())
+        .fold(TreeTotals::default(), |totals, member| {
+            totals + TreeTotals::file(member.size())
+        });
+    Ok((Source::Packed(Packed { archive, members }), totals))
+}
+
+/// Copy or move every source into `destination`. Items inside archives can be
+/// copied out but not moved, and nothing can be put into an archive.
 fn transfer(sources: &[PathBuf], destination: &Path, kind: TransferKind, shared: &Shared) {
-    let totals: Vec<TreeTotals> = sources.par_iter().map(|path| tree_totals(path)).collect();
-    let grand_total = totals.iter().fold(TreeTotals::default(), |a, &b| a + b);
+    if archive::locate(destination).is_some() {
+        return shared.push_error(FsError::ReadOnlyArchive(destination.to_path_buf()));
+    }
+    let plans: Vec<FsResult<(Source, TreeTotals)>> = sources
+        .par_iter()
+        .map(|source| plan_source(source, kind))
+        .collect();
+    let grand_total = plans
+        .iter()
+        .flatten()
+        .fold(TreeTotals::default(), |a, (_, b)| a + *b);
     shared.progress.set_total(grand_total);
 
     // `zip` walks two iterators in lock-step, like Python's `zip`.
-    for (source, source_totals) in sources.iter().zip(totals) {
+    for (source, plan) in sources.iter().zip(plans) {
         if shared.is_cancelled() {
             return;
         }
+        let (plan, source_totals) = match plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                shared.push_error(error);
+                continue;
+            }
+        };
         // A destination can only lie inside a source when that source is a folder.
         if destination.starts_with(source) {
             shared.push_error(FsError::IntoItself(source.clone()));
@@ -680,13 +746,66 @@ fn transfer(sources: &[PathBuf], destination: &Path, kind: TransferKind, shared:
         let Some(target) = resolve_target(source, destination, kind, source_totals, shared) else {
             continue;
         };
-        match kind {
-            TransferKind::Copy => {
-                let merging = fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir());
-                copy_tree(source, &target, merging, shared);
+        let merging = || fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir());
+        match (plan, kind) {
+            (Source::Disk, TransferKind::Copy) => copy_tree(source, &target, merging(), shared),
+            (Source::Disk, TransferKind::Move) => {
+                move_item(source, &target, source_totals, shared);
             }
-            TransferKind::Move => move_item(source, &target, source_totals, shared),
+            (Source::Packed(packed), _) => packed.extract(source, &target, merging(), shared),
         }
+    }
+}
+
+impl Packed {
+    /// Extract the item to `target`: folders first, then the files, decompressed in
+    /// parallel (each thread with its own reader).
+    ///
+    /// `source` is the item's path inside the archive (for conflict questions), and
+    /// `merging` is true when `target` is an existing folder; only then can files
+    /// conflict, so only then is each one checked.
+    fn extract(&self, source: &Path, target: &Path, merging: bool, shared: &Shared) {
+        let Self { archive, members } = self;
+        // `Path::join("")` would add a trailing separator, so the item itself (empty
+        // relative path) maps straight to `target`.
+        let target_of = |member: &Member| -> PathBuf {
+            if member.relative().as_os_str().is_empty() {
+                target.to_path_buf()
+            } else {
+                target.join(member.relative())
+            }
+        };
+        for folder in members.iter().filter(|member| member.is_dir()) {
+            let path = target_of(folder);
+            if let Err(error) = fs::create_dir_all(&path) {
+                return shared.push_error(FsError::io("create folder", &path)(error));
+            }
+        }
+        let files: Vec<&Member> = members.iter().filter(|member| !member.is_dir()).collect();
+        // `for_each_init` gives each rayon work unit its own clone of the archive (a
+        // cheap handle sharing the parsed table of contents and the open file).
+        files.par_iter().for_each_init(
+            || archive.clone(),
+            |archive, member| {
+                if shared.is_cancelled() {
+                    return;
+                }
+                let path = target_of(member);
+                let path = if merging {
+                    let source = source.join(member.relative());
+                    match resolve_merged_file(&source, &path, member.size(), shared) {
+                        Some(path) => path.into_owned(),
+                        None => return,
+                    }
+                } else {
+                    path
+                };
+                match archive.extract(member, &path) {
+                    Ok(bytes) => shared.progress.add_done(TreeTotals::file(bytes)),
+                    Err(error) => shared.push_error(error),
+                }
+            },
+        );
     }
 }
 
@@ -1011,6 +1130,80 @@ mod tests {
             destination: destination.to_path_buf(),
             policy,
         }
+    }
+
+    /// A zip holding `top.txt` and `inside/deep.txt`, plus an empty `out` folder.
+    fn archive_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let archive = temp.path().join("bundle.zip");
+        crate::archive::tests::write_zip(
+            &archive,
+            &[("top.txt", b"top"), ("inside/deep.txt", b"deep")],
+        );
+        let out = temp.path().join("out");
+        fs::create_dir(&out).expect("create out");
+        (temp, archive, out)
+    }
+
+    #[test]
+    fn copying_out_of_an_archive_extracts_files_and_folders() {
+        let (_temp, archive, out) = archive_fixture();
+        let sources = vec![archive.join("top.txt"), archive.join("inside")];
+        assert!(run(copy_op(sources, &out, ConflictPolicy::Skip)).is_empty());
+        assert_eq!(fs::read(out.join("top.txt")).expect("read"), b"top");
+        assert_eq!(
+            fs::read(out.join("inside").join("deep.txt")).expect("read"),
+            b"deep"
+        );
+    }
+
+    #[test]
+    fn copying_out_of_an_archive_into_a_folder_merges_by_policy() {
+        let (_temp, archive, out) = archive_fixture();
+        fs::create_dir(out.join("inside")).expect("create inside");
+        fs::write(out.join("inside").join("deep.txt"), b"mine").expect("write");
+        let sources = vec![archive.join("inside")];
+        assert!(run(copy_op(sources.clone(), &out, ConflictPolicy::Skip)).is_empty());
+        assert_eq!(
+            fs::read(out.join("inside").join("deep.txt")).expect("read"),
+            b"mine"
+        );
+        // Keeping both makes a numbered folder, as when copying folders on disk.
+        assert!(run(copy_op(sources.clone(), &out, ConflictPolicy::KeepBoth)).is_empty());
+        assert_eq!(
+            fs::read(out.join("inside (2)").join("deep.txt")).expect("read"),
+            b"deep"
+        );
+        // Overwriting merges into the folder, replacing the clashing file.
+        assert!(run(copy_op(sources, &out, ConflictPolicy::Overwrite)).is_empty());
+        assert_eq!(
+            fs::read(out.join("inside").join("deep.txt")).expect("read"),
+            b"deep"
+        );
+    }
+
+    #[test]
+    fn archives_cannot_be_moved_from_or_copied_into() {
+        let (temp, archive, out) = archive_fixture();
+        let moved = Operation::Transfer {
+            kind: TransferKind::Move,
+            sources: vec![archive.join("top.txt")],
+            destination: out.clone(),
+            policy: ConflictPolicy::Skip,
+        };
+        let errors = run(moved);
+        assert!(
+            matches!(errors[..], [FsError::ReadOnlyArchive(_)]),
+            "{errors:?}"
+        );
+        let loose = temp.path().join("loose.txt");
+        fs::write(&loose, b"x").expect("write");
+        let errors = run(copy_op(vec![loose], &archive, ConflictPolicy::Skip));
+        assert!(
+            matches!(errors[..], [FsError::ReadOnlyArchive(_)]),
+            "{errors:?}"
+        );
+        assert!(fs::read_dir(&out).expect("list out").next().is_none());
     }
 
     #[test]

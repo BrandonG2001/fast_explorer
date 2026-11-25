@@ -15,7 +15,17 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
   moves), and from other programs into a lister.
 - **File clipboard**: Ctrl+C / Ctrl+X / Ctrl+V work with Explorer and Linux file
   managers in both directions.
-- **Preview pane** (Alt+P) for images, text files and folders.
+- **Preview pane** (Alt+P) for images, PDFs (first page), text files and folders.
+- **Zip archives** open like folders (read-only): browse them with previews and
+  thumbnails, open files from them, and copy files and folders out with F5, paste
+  or drag.
+- **Search** (Ctrl+Shift+F): words or wildcards, in the current folder tree or
+  everywhere; uses Everything on Windows when it is running, otherwise a built-in
+  parallel search.
+- **Batch rename** (Ctrl+Shift+R): find/replace or numbered templates, with a
+  live preview.
+- **Layouts**: stacked or side-by-side listers, movable sidebar and preview, and
+  saved named layouts.
 - **Live refresh**: listers update by themselves when files change outside the app.
 - **Quick filter** (Ctrl+F) that narrows the listing as you type.
 - **Find-as-you-type**: type letters in a lister to jump to the first matching name.
@@ -34,6 +44,19 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
 - **Themes**: Dark (default), Light, Dark Blue and Gray.
 - **Zoom** with Ctrl+mouse wheel or Ctrl +/-.
 - Session (tabs, theme, zoom, favorites, layout) is restored on the next start.
+
+## Installing
+
+Each [GitHub release](https://github.com/BrandonG2001/fast_explorer/releases) has:
+
+| Download | Platform | Notes |
+|---|---|---|
+| `fast_explorer-vX.Y.Z-windows-x86_64-setup.exe` | Windows x86-64 | Installs for you alone without an administrator prompt (or for all users, if you choose), adds a Start menu entry and an uninstaller. It is not code-signed, so Windows SmartScreen asks once: choose "More info", then "Run anyway". |
+| `fast-explorer_X.Y.Z_amd64.deb` / `_arm64.deb` | Debian, Ubuntu and derivatives | `sudo apt install ./fast-explorer_*.deb`; adds `fast-explorer` and a menu entry. |
+| `.zip` / `.tar.gz` | All | Portable: unpack anywhere and run the executable inside. |
+
+Settings live in `%APPDATA%\Fast Explorer` on Windows and `~/.local/share/fastexplorer`
+on Linux, and are kept when the app is uninstalled.
 
 ## Building
 
@@ -77,12 +100,22 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+Shift+C | Copy selected paths |
 | Ctrl+Z | Undo the last move or rename |
 | Ctrl+, | Settings |
+| Ctrl+Shift+F | Search |
+| Ctrl+Shift+R | Batch rename |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste files via the system clipboard |
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
 | Alt+P | Toggle the preview pane |
+| Alt+T | Thumbnails view for the current folder and its subfolders, remembered (arrows move by tile and row) |
+| F1 | Keyboard shortcuts (view and change them) |
 
-The in-app **Help** button lists the same table.
+These are the defaults. Press **F1** (or the **Shortcuts** toolbar button) to change
+them: click a command's keys, press the new combination (Escape cancels), and confirm
+with OK. A combination already used by another command is moved, and the window says
+from which one; **Reset** restores a command's defaults.
+
+The toolbar's command buttons are chosen in **Layout > Customize toolbar...**: tick the
+commands to show, and order them with Left / Right.
 
 ## Project layout
 
@@ -92,14 +125,21 @@ The in-app **Help** button lists the same table.
 | `src/lib.rs` | Library root, so benchmarks and tests run the application's own code |
 | `src/app.rs` | Application state, command dispatch, toolbars, keyboard handling |
 | `src/lister.rs` | Drawing a lister: tabs, path bar, filter, file table, status |
+| `src/search.rs` | Search engines: Everything SDK bindings and built-in parallel search |
+| `src/search_panel.rs` | Search panel UI |
+| `src/bundled.rs` | Locates the native libraries shipped beside the executable |
+| `vendor/everything/` | Everything SDK DLL (MIT) loaded at run time on Windows |
 | `src/preview.rs` | Preview pane and its background loader |
 | `src/pane.rs` | Lister/tab state: history, async loading, filter, sort, selection |
 | `src/entry.rs` | Directory entries and parallel directory listing |
+| `src/archive.rs` | Zip archives as read-only folders: listing, reading files for previews, parallel extraction |
 | `src/ops.rs` | Copy/move/delete/rename/new folder and folder sizes |
 | `src/sidebar.rs` | Favorites and the lazy folder tree |
 | `src/watch.rs` | Live refresh: folder watching and debouncing |
+| `src/batch_rename.rs` | Batch rename: name rules, checks, two-phase apply |
 | `src/clipboard.rs` | File and text clipboard |
-| `src/command.rs` | Command enum and keyboard shortcut table |
+| `src/thumbnails.rs` | Thumbnail cache and background decoding workers |
+| `src/command.rs` | Command enum, default shortcuts and the customizable keymap |
 | `src/dialog.rs` | Modal dialogs |
 | `src/dnd.rs` | Drag-and-drop targets and copy/move rules |
 | `src/sort.rs` | Natural sort and column sorting |
@@ -108,11 +148,19 @@ The in-app **Help** button lists the same table.
 | `src/format.rs` | Size, date and path formatting |
 | `src/error.rs` | Error types |
 | `benches/core.rs` | Criterion benchmarks |
+| `tests/gui.rs` | GUI tests (egui_kittest) driving the real app headlessly |
 | `tests/performance.rs` | Performance budget tests |
 | `tests/support/` | Fixture generators shared by benchmarks and budgets |
 | `.github/` | CI, benchmark and release workflows (see below) |
+| `packaging/` | Windows installer (Inno Setup) and Debian package scripts |
 
 ## Development
+
+PDF previews need the PDFium library; fetch it once into `vendor/pdfium/`
+(git-ignored) with `bash .github/scripts/fetch-pdfium.sh win-x64` (or `linux-x64`,
+`linux-arm64`). Without it the app runs normally and reports that PDF previews are
+unavailable.
+
 
 ```sh
 cargo test
@@ -148,6 +196,7 @@ cargo test --release --test performance -- --ignored --test-threads=1 --nocaptur
 | Sort 100,000 entries | 12 ms | 150 ms (250 ms on CI) |
 | One quick-filter keystroke over 20,000 entries | 0.37 ms | 16 ms (one 60 Hz frame) |
 | Folder sizes for 100 folders / 10,000 files | 1.06 ms (26 ms in v0.1.0) | 250 ms |
+| Built-in search over 10,000 files | 1.3 ms | 250 ms |
 | Copy 1,000 small files | 462 ms | 3 s |
 
 Measured on Windows 11, Intel i5-13600K (14 cores / 20 threads), NVMe SSD, release build. Budgets leave
@@ -164,7 +213,7 @@ GitHub Actions runs three workflows, all sharing one setup step
 |---|---|---|
 | `ci.yml` | Every push to `main`/`master` and every pull request | `cargo fmt --check`, then on Windows x86-64, Linux x86-64 and Linux ARM64: clippy (`-D warnings`, benchmarks included), all tests, docs (`-D warnings`) and the performance budgets |
 | `bench.yml` | Push to `main`/`master`, or run manually | Full criterion suite on Windows and Linux; HTML reports are kept 90 days as `criterion-*` artifacts |
-| `release.yml` | Pushing a `v*` tag | Checks the tag matches `Cargo.toml`, runs all of CI, builds the three platforms and publishes a GitHub release with `.zip` / `.tar.gz` packages |
+| `release.yml` | Pushing a `v*` tag, or by hand | Checks the tag matches `Cargo.toml`, runs all of CI, builds the three platforms, then builds and smoke-tests (installs, checks, uninstalls) the Windows installer and the Debian packages, and publishes them with the `.zip` / `.tar.gz` packages as a GitHub release. Run by hand, it builds and tests the packages without publishing. |
 
 To release, bump `version` in `Cargo.toml`, move the CHANGELOG's Unreleased notes
 under the new version, commit, then:

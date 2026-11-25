@@ -1,10 +1,13 @@
 name: Release
 
 # Push a tag such as `v0.2.0` (matching the version in Cargo.toml) to publish
-# binaries for every supported platform as a GitHub release.
+# installers and portable archives for every supported platform as a GitHub
+# release. Running the workflow by hand builds and smoke-tests the same packages
+# (as workflow artifacts) without publishing anything.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +19,7 @@ jobs:
   # Fail in seconds on a mistyped tag, before spending time on CI and builds.
   tag:
     name: Check tag matches Cargo.toml
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -31,11 +35,15 @@ jobs:
   # Nothing is published unless the full CI pipeline, budgets included, passes.
   ci:
     needs: tag
+    if: github.ref_type == 'tag'
     uses: ./.github/workflows/ci.yml
 
   build:
     name: Build ${{ matrix.target }}
     needs: ci
+    # A manual run skips the tag check and CI (CI runs on every pull request), so
+    # build whenever nothing before this failed rather than only when it all ran.
+    if: ${{ !failure() && !cancelled() }}
     strategy:
       matrix:
         include:
@@ -53,23 +61,97 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
+      # The tag on a release; on a manual run, the Cargo.toml version marked "-dev".
+      - name: Name the version
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "VERSION=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=v$(cargo pkgid | sed 's/.*[#@]//')-dev" >> "$GITHUB_ENV"
+          fi
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $name = "fast_explorer-$env:GITHUB_REF_NAME-${{ matrix.target }}"
+          $name = "fast_explorer-$env:VERSION-${{ matrix.target }}"
           New-Item -ItemType Directory $name | Out-Null
           Copy-Item target/release/fast_explorer.exe, README.md, CHANGELOG.md, LICENSE $name
+          # Libraries loaded from next to the exe: Everything SDK (search, folder sizes)
+          # and PDFium (PDF previews), with every license they require.
+          Copy-Item vendor/everything/Everything64.dll, vendor/pdfium/pdfium.dll $name
+          New-Item -ItemType Directory "$name/licenses" | Out-Null
+          Copy-Item vendor/everything/LICENSE.txt "$name/licenses/Everything-SDK.txt"
+          Copy-Item vendor/pdfium/licenses "$name/licenses/pdfium" -Recurse
           Compress-Archive -Path $name -DestinationPath "$name.zip"
+
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $version = $env:VERSION.TrimStart('v')
+          $name = "fast_explorer-$env:VERSION-${{ matrix.target }}-setup"
+          & $iscc /Qp "/DAppVersion=$version" "/DOutputName=$name" packaging\windows\fast_explorer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item "dist\$name.exe" .
+
+      # Install for the current user as a user would (silently), check the files and
+      # Start-menu entry landed, then uninstall and check they are gone again.
+      - name: Smoke-test the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem fast_explorer-*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/CURRENTUSER', '/NORESTART', '/SUPPRESSMSGBOXES' -Wait
+          $app = "$env:LOCALAPPDATA\Programs\Fast Explorer"
+          foreach ($file in 'fast_explorer.exe', 'pdfium.dll', 'Everything64.dll', 'unins000.exe') {
+            if (-not (Test-Path "$app\$file")) { throw "installer did not place $file" }
+          }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Fast Explorer.lnk")) {
+            throw "installer did not add the Start menu shortcut"
+          }
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          # The uninstaller finishes removing files from a copy of itself after exiting.
+          Start-Sleep -Seconds 5
+          if (Test-Path "$app\fast_explorer.exe") { throw "uninstaller left the app behind" }
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          name="fast_explorer-$GITHUB_REF_NAME-${{ matrix.target }}"
+          name="fast_explorer-$VERSION-${{ matrix.target }}"
           mkdir "$name"
           cp target/release/fast_explorer README.md CHANGELOG.md LICENSE "$name/"
+          # PDFium (PDF previews) is loaded from next to the executable.
+          cp vendor/pdfium/libpdfium.so "$name/"
+          mkdir -p "$name/licenses"
+          cp -r vendor/pdfium/licenses "$name/licenses/pdfium"
           tar -czf "$name.tar.gz" "$name"
+
+      - name: Debian package (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y --no-install-recommends dpkg-dev
+          packaging/linux/package-deb.sh "$VERSION" .
+
+      # Install the package with apt (which also installs its dependencies), check
+      # the command, menu entry and bundled PDFium are in place and the executable's
+      # libraries all resolve, then remove it.
+      - name: Smoke-test the Debian package (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y ./fast-explorer_*.deb
+          test -x "$(command -v fast-explorer)"
+          test -f /usr/share/applications/fast-explorer.desktop
+          test -f /usr/lib/fast-explorer/libpdfium.so
+          if ldd /usr/lib/fast-explorer/fast_explorer | grep 'not found'; then exit 1; fi
+          sudo apt-get remove -y fast-explorer
+          test ! -e /usr/bin/fast-explorer
 
       - uses: actions/upload-artifact@v7
         with:
@@ -77,11 +159,14 @@ jobs:
           path: |
             fast_explorer-*.zip
             fast_explorer-*.tar.gz
+            fast_explorer-*-setup.exe
+            fast-explorer_*.deb
           if-no-files-found: error
 
   publish:
     name: Publish GitHub release
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -93,5 +178,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v3
         with:
-          files: fast_explorer-*
+          files: |
+            fast_explorer-*
+            fast-explorer_*.deb
           generate_release_notes: true
