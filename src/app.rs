@@ -16,6 +16,7 @@ use crate::dnd::{self, DropRequest};
 use crate::lister::{ListerOutput, ListerStyle, show_lister};
 use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
 use crate::pane::{Pane, SelectMode, Tab};
+use crate::preview::Preview;
 use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings};
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::theme::Theme;
@@ -53,6 +54,7 @@ pub struct ExplorerApp {
     sidebar: Sidebar,
     /// Refreshes listers when their folders change outside the app.
     watcher: FolderWatcher,
+    preview: Preview,
     dialog: Option<Dialog>,
     operations: Vec<OpHandle>,
     /// Completed moves and renames, newest last.
@@ -89,6 +91,7 @@ impl ExplorerApp {
         let (size_sender, size_receiver) = mpsc::channel();
         Self {
             sidebar: Sidebar::new(ctx),
+            preview: Preview::new(ctx),
             watcher: {
                 let ctx = ctx.clone();
                 FolderWatcher::new(move || ctx.request_repaint())
@@ -231,6 +234,7 @@ impl ExplorerApp {
             }
             Command::ToggleDualPane => self.settings.dual_pane = !self.settings.dual_pane,
             Command::ToggleSidebar => self.settings.show_sidebar = !self.settings.show_sidebar,
+            Command::TogglePreview => self.settings.show_preview = !self.settings.show_preview,
             Command::FocusPath => {
                 let text = self.active_tab().path().display().to_string();
                 self.active_pane().path_edit = Some(text);
@@ -559,6 +563,7 @@ impl ExplorerApp {
                 let toggles = [
                     (Command::ToggleDualPane, self.settings.dual_pane),
                     (Command::ToggleSidebar, self.settings.show_sidebar),
+                    (Command::TogglePreview, self.settings.show_preview),
                     (Command::ToggleHidden, self.settings.show_hidden),
                 ];
                 for (toggle, on) in toggles {
@@ -817,6 +822,16 @@ impl eframe::App for ExplorerApp {
                 Some(SidebarAction::Drop(request)) => self.drop_items(&request, &ctx),
                 None => {}
             }
+        }
+        if self.settings.show_preview {
+            let tab = self.active_tab();
+            let cursor = tab
+                .cursor_entry()
+                .map(|entry| tab.path().join(entry.os_name()));
+            egui::Panel::right("preview")
+                .resizable(true)
+                .default_size(320.0)
+                .show(ui, |ui| self.preview.show(ui, cursor));
         }
         let outputs = egui::CentralPanel::default()
             .show(ui, |ui| self.listers(ui))

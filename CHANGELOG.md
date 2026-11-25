@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
 - Drag and drop: drag files onto the other lister, a folder row, or a folder in the
   sidebar tree or favorites. Ctrl copies, Shift moves; otherwise items move within a
   drive and copy across drives. Files dropped from other programs are copied in.
+- Preview pane (Alt+P or the toolbar): images (PNG, JPEG, GIF, BMP, WebP, ICO,
+  scaled to fit), the first 64 KB of text files, and summaries of folders and binary
+  files. A single background worker always skips to the newest file.
 
 ### Fixed
 

@@ -13,6 +13,7 @@ pub mod format;
 pub mod lister;
 pub mod ops;
 pub mod pane;
+pub mod preview;
 pub mod settings;
 pub mod sidebar;
 pub mod sort;

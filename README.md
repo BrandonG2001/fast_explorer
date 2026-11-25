@@ -12,6 +12,7 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
   after it (Ctrl+L) to type a path.
 - **Drag and drop** between listers, folders and the sidebar (Ctrl copies, Shift
   moves), and from other programs into a lister.
+- **Preview pane** (Alt+P) for images, text files and folders.
 - **Live refresh**: listers update by themselves when files change outside the app.
 - **Quick filter** (Ctrl+F) that narrows the listing as you type.
 - **Find-as-you-type**: type letters in a lister to jump to the first matching name.
@@ -70,6 +71,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+Z | Undo the last move or rename |
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
+| Alt+P | Toggle the preview pane |
 
 The in-app **Help** button lists the same table.
 
@@ -81,6 +83,7 @@ The in-app **Help** button lists the same table.
 | `src/lib.rs` | Library root, so benchmarks and tests run the application's own code |
 | `src/app.rs` | Application state, command dispatch, toolbars, keyboard handling |
 | `src/lister.rs` | Drawing a lister: tabs, path bar, filter, file table, status |
+| `src/preview.rs` | Preview pane and its background loader |
 | `src/pane.rs` | Lister/tab state: history, async loading, filter, sort, selection |
 | `src/entry.rs` | Directory entries and parallel directory listing |
 | `src/ops.rs` | Copy/move/delete/rename/new folder and folder sizes |

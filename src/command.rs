@@ -58,6 +58,8 @@ pub enum Command {
     ToggleDualPane,
     /// Show or hide the sidebar.
     ToggleSidebar,
+    /// Show or hide the preview pane.
+    TogglePreview,
     /// Edit the path bar.
     FocusPath,
     /// Focus the quick filter.
@@ -99,6 +101,7 @@ impl Command {
             Self::ToggleHidden => "Show hidden files",
             Self::ToggleDualPane => "Dual listers",
             Self::ToggleSidebar => "Sidebar",
+            Self::TogglePreview => "Preview",
             Self::FocusPath => "Edit path",
             Self::FocusFilter => "Quick filter",
             Self::AddFavorite => "Add to favorites",
@@ -158,6 +161,7 @@ pub const SHORTCUTS: &[(KeyboardShortcut, Command)] = &[
     (key(CTRL, Key::H), Command::ToggleHidden),
     (key(CTRL_SHIFT, Key::D), Command::ToggleDualPane),
     (key(CTRL_SHIFT, Key::B), Command::ToggleSidebar),
+    (key(Modifiers::ALT, Key::P), Command::TogglePreview),
     (key(CTRL, Key::L), Command::FocusPath),
     (key(CTRL, Key::F), Command::FocusFilter),
     (key(CTRL, Key::D), Command::AddFavorite),

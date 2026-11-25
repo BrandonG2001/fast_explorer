@@ -30,6 +30,8 @@ pub struct Settings {
     pub show_sidebar: bool,
     /// Show hidden files and folders.
     pub show_hidden: bool,
+    /// Show the preview pane.
+    pub show_preview: bool,
     /// Conflict policy pre-selected in copy/move dialogs.
     pub conflict_policy: ConflictPolicy,
     /// Favorite folders shown in the sidebar.
@@ -60,6 +62,7 @@ impl Default for Settings {
             dual_pane: true,
             show_sidebar: true,
             show_hidden: false,
+            show_preview: false,
             conflict_policy: ConflictPolicy::default(),
             favorites,
             tabs: [vec![home.clone()], vec![home]],
