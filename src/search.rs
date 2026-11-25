@@ -348,6 +348,21 @@ impl Walk<'_> {
     }
 }
 
+/// Relative difference beyond which an indexed folder size counts as wrong. Smaller
+/// gaps are normal for folders that change while being measured (e.g. AppData).
+const INDEX_TOLERANCE: f64 = 0.005;
+
+/// Whether an indexed folder size is noticeably different from the measured one,
+/// meaning the index is out of date (beyond [`INDEX_TOLERANCE`]).
+///
+/// # Arguments
+///
+/// * `indexed` - Size from Everything's index, in bytes.
+/// * `measured` - Size from walking the folder, in bytes.
+pub fn index_size_is_off(indexed: u64, measured: u64) -> bool {
+    indexed.abs_diff(measured) as f64 > measured.max(1) as f64 * INDEX_TOLERANCE
+}
+
 /// Folder sizes from Everything's index, when Everything has "Index folder size" on.
 ///
 /// # Arguments
@@ -373,6 +388,7 @@ mod everything {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use libloading::Library;
+    use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
     use super::{MAX_RESULTS, Scope, SearchHit};
 
@@ -534,8 +550,11 @@ mod everything {
             Scope::Everywhere => pattern.to_owned(),
         };
         let (rows, _) = run(&search_string, MAX_RESULTS)?;
+        // An out-of-date index can list files that were deleted since; check each hit
+        // still exists (in parallel: one cheap metadata call per result).
         let hits = rows
-            .into_iter()
+            .into_par_iter()
+            .filter(|row| std::fs::symlink_metadata(&row.path).is_ok())
             .map(|row| SearchHit::new(row.path, row.is_dir, row.size, row.modified))
             .collect();
         // The receiver is held by the caller, which is still running.
@@ -595,6 +614,23 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn index_sizes_within_half_a_percent_are_fine() {
+        assert!(!index_size_is_off(1_000_000, 1_000_000));
+        assert!(
+            !index_size_is_off(1_004_000, 1_000_000),
+            "0.4% is live churn"
+        );
+        assert!(
+            index_size_is_off(1_250_000, 1_000_000),
+            "25% is a stale index"
+        );
+        assert!(
+            index_size_is_off(1, 0),
+            "a stale size for an empty folder is off"
+        );
+    }
 
     #[test]
     fn words_must_all_appear() {

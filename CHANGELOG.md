@@ -17,8 +17,11 @@ All notable changes to this project are documented here. The format follows
   everywhere. On Windows it queries Everything when Everything is running (thousands
   of results in milliseconds); otherwise a built-in parallel search walks the tree.
   Results stream in, are capped at 10,000, and clicking one reveals it in the lister.
-- "Get sizes" takes folder sizes from Everything's index when Everything has
-  "Index folder size" enabled, falling back to measuring.
+- "Get sizes" is quick, then checked: folder sizes from Everything's index (when
+  "Index folder size" is enabled) appear at once, then every folder is measured in
+  the background and any size that differs by more than 0.5% is corrected, with the
+  status bar saying how many were.
+- Search results that no longer exist on disk (an out-of-date index) are dropped.
 - Batch rename (Ctrl+Shift+R, or the row menu) for the selection: find and replace
   (optionally case-sensitive) or a template with `[N]` counter, `[S]` name, `[E]`
   extension and `[F]` full name. A live preview flags invalid, duplicate and

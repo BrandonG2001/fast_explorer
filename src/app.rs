@@ -40,6 +40,92 @@ const MAX_UNDO: usize = 50;
 /// Repaint interval while background operations report progress.
 const PROGRESS_REPAINT: Duration = Duration::from_millis(100);
 
+/// What the folder-size worker reports (see [`verify_folder_sizes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SizeUpdate {
+    /// A folder's size: first from the index, then as measured.
+    Size(PathBuf, u64),
+    /// Every folder has been measured.
+    Finished(SizeSummary),
+}
+
+/// How a "Get sizes" run went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct SizeSummary {
+    /// Folders sized.
+    folders: usize,
+    /// Of those, shown at once from Everything's index.
+    from_index: usize,
+    /// Of those, the index was noticeably wrong and the size was corrected.
+    corrected: usize,
+}
+
+impl SizeSummary {
+    /// The status-bar message, and whether it is a warning.
+    fn message(self) -> (String, bool) {
+        let Self {
+            folders,
+            from_index,
+            corrected,
+        } = self;
+        match (from_index, corrected) {
+            (0, _) => (format!("Measured {folders} folder size(s)"), false),
+            (_, 0) => (
+                format!("{folders} folder size(s) from Everything, verified"),
+                false,
+            ),
+            (_, _) => (
+                // Say what was seen, not why: a stale index and a folder the disk APIs
+                // cannot read (e.g. a signed-out OneDrive) look the same from here.
+                format!(
+                    "{folders} folder size(s): {corrected} differed from Everything's index \
+                     and were corrected by measuring"
+                ),
+                true,
+            ),
+        }
+    }
+}
+
+/// Quick, then checked: send the indexed sizes at once, then measure every folder in
+/// parallel and send the exact sizes, counting where the index was noticeably wrong.
+///
+/// # Arguments
+///
+/// * `paths` - The folders to size.
+/// * `indexed` - Sizes from Everything's index (may be empty, or stale).
+/// * `send` - Receives each update; called from several threads.
+fn verify_folder_sizes(
+    paths: &[PathBuf],
+    indexed: &HashMap<PathBuf, u64>,
+    send: &(impl Fn(SizeUpdate) + Sync),
+) {
+    let mut from_index = 0;
+    for path in paths {
+        if let Some(&bytes) = indexed.get(path) {
+            from_index += 1;
+            send(SizeUpdate::Size(path.clone(), bytes));
+        }
+    }
+    let corrected = std::sync::atomic::AtomicUsize::new(0);
+    paths.par_iter().for_each(|path| {
+        let measured = ops::tree_totals(path).bytes;
+        if indexed
+            .get(path)
+            .is_some_and(|&bytes| crate::search::index_size_is_off(bytes, measured))
+        {
+            corrected.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        // The measured size is exact, so it always replaces the indexed one.
+        send(SizeUpdate::Size(path.clone(), measured));
+    });
+    send(SizeUpdate::Finished(SizeSummary {
+        folders: paths.len(),
+        from_index,
+        corrected: corrected.into_inner(),
+    }));
+}
+
 /// A message shown in the function bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Status {
@@ -72,8 +158,8 @@ pub struct ExplorerApp {
     operations: Vec<OpHandle>,
     /// Completed moves and renames, newest last.
     undo: VecDeque<UndoEntry>,
-    size_sender: Sender<(PathBuf, u64)>,
-    size_receiver: Receiver<(PathBuf, u64)>,
+    size_sender: Sender<SizeUpdate>,
+    size_receiver: Receiver<SizeUpdate>,
     status: Option<Status>,
     type_ahead: TypeAhead,
 }
@@ -400,18 +486,14 @@ impl ExplorerApp {
         let ctx = ctx.clone();
         thread::spawn(move || {
             // Everything's index (when it tracks folder sizes) answers every sub-folder
-            // in one query; anything it cannot answer is measured by walking the tree.
+            // in one query, shown at once; measuring then confirms or corrects it.
             let indexed: HashMap<PathBuf, u64> = crate::search::indexed_folder_sizes(&folder)
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
-            paths.par_iter().for_each(|path| {
-                let bytes = indexed
-                    .get(path)
-                    .copied()
-                    .unwrap_or_else(|| ops::tree_totals(path).bytes);
+            verify_folder_sizes(&paths, &indexed, &|update| {
                 // The receiver lives as long as the app, so a failed send means shutdown.
-                let _ = sender.send((path.clone(), bytes));
+                let _ = sender.send(update);
                 ctx.request_repaint();
             });
         });
@@ -432,7 +514,19 @@ impl ExplorerApp {
         self.refresh_changed_folders(ctx);
         // Drain every size result that arrived since the last frame, then apply them
         // to each tab in a single pass (instead of one listing scan per result).
-        let sizes: Vec<(PathBuf, u64)> = self.size_receiver.try_iter().collect();
+        let mut sizes: Vec<(PathBuf, u64)> = Vec::new();
+        for update in self.size_receiver.try_iter() {
+            match update {
+                SizeUpdate::Size(path, bytes) => sizes.push((path, bytes)),
+                SizeUpdate::Finished(summary) => {
+                    let (message, is_warning) = summary.message();
+                    self.status = Some(Status {
+                        text: message,
+                        is_error: is_warning,
+                    });
+                }
+            }
+        }
         if !sizes.is_empty() {
             for tab in self.all_tabs_mut() {
                 let for_tab: HashMap<&OsStr, u64> = sizes
@@ -1188,5 +1282,80 @@ impl eframe::App for ExplorerApp {
         self.settings.tabs = self.panes.each_ref().map(Pane::tab_paths);
         self.settings.active_tabs = self.panes.each_ref().map(Pane::active_index);
         eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// Two folders holding 3 and 5 bytes.
+    fn folders() -> (tempfile::TempDir, Vec<PathBuf>) {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let paths = vec![temp.path().join("small"), temp.path().join("large")];
+        for (path, bytes) in paths.iter().zip([3_usize, 5]) {
+            fs::create_dir(path).expect("create folder");
+            fs::write(path.join("file"), vec![0_u8; bytes]).expect("write file");
+        }
+        (temp, paths)
+    }
+
+    fn run(paths: &[PathBuf], indexed: &HashMap<PathBuf, u64>) -> Vec<SizeUpdate> {
+        let updates = Mutex::new(Vec::new());
+        verify_folder_sizes(paths, indexed, &|update| {
+            updates.lock().expect("lock updates").push(update);
+        });
+        updates.into_inner().expect("updates")
+    }
+
+    #[test]
+    fn indexed_sizes_come_first_then_are_verified() {
+        let (_temp, paths) = folders();
+        let indexed = HashMap::from([(paths[0].clone(), 3), (paths[1].clone(), 5)]);
+        let updates = run(&paths, &indexed);
+        assert_eq!(
+            updates[0],
+            SizeUpdate::Size(paths[0].clone(), 3),
+            "index first"
+        );
+        let summary = SizeSummary {
+            folders: 2,
+            from_index: 2,
+            corrected: 0,
+        };
+        assert_eq!(updates.last(), Some(&SizeUpdate::Finished(summary)));
+        assert!(!summary.message().1, "a verified index is not a warning");
+    }
+
+    #[test]
+    fn a_stale_index_is_corrected_and_reported() {
+        let (_temp, paths) = folders();
+        // The index claims "large" holds 9,999 bytes; it really holds 5.
+        let indexed = HashMap::from([(paths[0].clone(), 3), (paths[1].clone(), 9_999)]);
+        let updates = run(&paths, &indexed);
+        assert!(
+            updates.contains(&SizeUpdate::Size(paths[1].clone(), 5)),
+            "exact size sent"
+        );
+        let Some(SizeUpdate::Finished(summary)) = updates.last() else {
+            panic!("missing summary");
+        };
+        assert_eq!(summary.corrected, 1);
+        let (message, is_warning) = summary.message();
+        assert!(is_warning && message.contains("1 differed"), "{message}");
+    }
+
+    #[test]
+    fn without_an_index_everything_is_measured() {
+        let (_temp, paths) = folders();
+        let updates = run(&paths, &HashMap::new());
+        assert_eq!(updates.len(), 3, "two sizes and a summary");
+        let Some(SizeUpdate::Finished(summary)) = updates.last() else {
+            panic!("missing summary");
+        };
+        assert_eq!(summary.message().0, "Measured 2 folder size(s)");
     }
 }
