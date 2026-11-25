@@ -4,7 +4,7 @@
 //! so holding an arrow key through a folder of large photos never queues work up.
 
 use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -53,29 +53,137 @@ pub enum Loaded {
 ///
 /// # Arguments
 ///
-/// * `path` - File or folder to preview.
+/// * `path` - File or folder to preview (on disk, or inside an archive).
 ///
 /// # Returns
 ///
 /// The preview content; failures are reported as [`Loaded::Error`].
 pub fn load(path: &Path) -> Loaded {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(_) if archive::locate(path).is_some() => {
-            return Loaded::Error("Items inside archives have no preview".to_owned());
-        }
-        Err(error) => return Loaded::Error(error.to_string()),
+    let kind = visual_kind(path);
+    // Text needs only its start; pictures need the whole file.
+    let read_limit = kind.map_or(TEXT_LIMIT as u64 + 1, |_| MAX_IMAGE_BYTES);
+    let (contents, size) = match open(path, read_limit) {
+        Ok(Opened::File(contents, size)) => (contents, size),
+        Ok(Opened::Folder(count)) => return Loaded::Folder(count),
+        Err(error) => return Loaded::Error(error),
     };
-    if metadata.is_dir() {
-        return match fs::read_dir(path) {
-            Ok(entries) => Loaded::Folder(entries.count()),
-            Err(error) => Loaded::Error(error.to_string()),
+    match kind {
+        Some(Visual::Image) if size <= MAX_IMAGE_BYTES => match contents.image() {
+            Ok(image) => Loaded::Image(to_color_image(image, MAX_IMAGE_SIDE)),
+            Err(error) => Loaded::Error(format!("cannot decode image: {error}")),
+        },
+        Some(Visual::Pdf) => load_pdf(&contents),
+        Some(Visual::Image) | None => contents.text_start(),
+    }
+}
+
+/// What [`open`] found at a path.
+enum Opened<'a> {
+    /// A file: its contents, and its full size in bytes.
+    File(Contents<'a>, u64),
+    /// A folder, and the number of items in it.
+    Folder(usize),
+}
+
+/// A file's contents, ready to decode.
+enum Contents<'a> {
+    /// A file on disk, read as needed.
+    Disk(&'a Path),
+    /// A file inside an archive, already read into memory (possibly cut off).
+    Memory(Vec<u8>),
+}
+
+/// Open `path` for previewing: a file or folder on disk, or inside an archive.
+///
+/// # Arguments
+///
+/// * `path` - What to open.
+/// * `read_limit` - For a file inside an archive, the most bytes to read.
+fn open(path: &Path, read_limit: u64) -> Result<Opened<'_>, String> {
+    // A path that only *ends* at an archive is the archive file itself, on disk.
+    if let Some(place) = archive::locate(path).filter(|place| !place.inner().is_empty()) {
+        return match archive::read_file(&place, read_limit) {
+            Ok(Some((bytes, size))) => Ok(Opened::File(Contents::Memory(bytes), size)),
+            Ok(None) => archive::list(&place)
+                .map(|entries| Opened::Folder(entries.len()))
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
         };
     }
-    match visual_kind(path) {
-        Some(Visual::Image) if metadata.len() <= MAX_IMAGE_BYTES => load_image(path),
-        Some(Visual::Pdf) => load_pdf(path),
-        Some(Visual::Image) | None => load_text(path),
+    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
+    if metadata.is_dir() {
+        return fs::read_dir(path)
+            .map(|entries| Opened::Folder(entries.count()))
+            .map_err(|error| error.to_string());
+    }
+    Ok(Opened::File(Contents::Disk(path), metadata.len()))
+}
+
+impl Contents<'_> {
+    /// Decode an image, recognising its format from its content rather than its
+    /// extension, so a PNG saved as `.jpg` still shows.
+    fn image(&self) -> image::ImageResult<DynamicImage> {
+        match self {
+            // One read of the whole file is quicker than the decoder's many small
+            // reads through a buffer (the file is at most `MAX_IMAGE_BYTES`).
+            Self::Disk(path) => image::ImageReader::new(Cursor::new(fs::read(path)?))
+                .with_guessed_format()?
+                .decode(),
+            // `Cursor` gives a byte slice the seekable-reader interface of a file.
+            Self::Memory(bytes) => image::ImageReader::new(Cursor::new(bytes.as_slice()))
+                .with_guessed_format()?
+                .decode(),
+        }
+    }
+
+    /// Decode a JPEG at reduced scale (see [`decode_jpeg_scaled`]).
+    fn jpeg_scaled(&self, side: u32) -> Option<DynamicImage> {
+        match self {
+            // Read whole, like `image` above.
+            Self::Disk(path) => decode_jpeg_scaled(fs::read(path).ok()?.as_slice(), side),
+            Self::Memory(bytes) => decode_jpeg_scaled(bytes.as_slice(), side),
+        }
+    }
+
+    /// Render a PDF's first page to fit `side` pixels per side.
+    fn pdf_first_page(&self, pdfium: &Pdfium, side: u32) -> Result<DynamicImage, PdfiumError> {
+        let document = match self {
+            Self::Disk(path) => pdfium.load_pdf_from_file(path, None)?,
+            Self::Memory(bytes) => pdfium.load_pdf_from_byte_slice(bytes, None)?,
+        };
+        let page = document.pages().first()?;
+        // Sides are at most a few thousand pixels, so this conversion cannot overflow.
+        let side = side as i32;
+        let config = PdfRenderConfig::new()
+            .set_target_width(side)
+            .set_maximum_height(side);
+        page.render_with_config(&config)?.as_image()
+    }
+
+    /// The start of the file as text, or [`Loaded::Binary`] if it is not text.
+    fn text_start(self) -> Loaded {
+        let mut buffer = match self {
+            Self::Disk(path) => {
+                let mut buffer = Vec::with_capacity(TEXT_LIMIT + 1);
+                // Read one byte past the limit to learn whether the file was cut off.
+                let read = File::open(path)
+                    .and_then(|file| file.take(TEXT_LIMIT as u64 + 1).read_to_end(&mut buffer));
+                if let Err(error) = read {
+                    return Loaded::Error(error.to_string());
+                }
+                buffer
+            }
+            Self::Memory(bytes) => bytes,
+        };
+        if buffer[..buffer.len().min(BINARY_SNIFF)].contains(&0) {
+            return Loaded::Binary;
+        }
+        let truncated = buffer.len() > TEXT_LIMIT;
+        buffer.truncate(TEXT_LIMIT);
+        Loaded::Text {
+            text: String::from_utf8_lossy(&buffer).into_owned(),
+            truncated,
+        }
     }
 }
 
@@ -113,7 +221,7 @@ pub fn has_thumbnail(path: &Path) -> bool {
 ///
 /// # Arguments
 ///
-/// * `path` - The image or PDF.
+/// * `path` - The image or PDF, on disk or inside an archive.
 /// * `side` - The largest width or height wanted, in pixels.
 ///
 /// # Returns
@@ -121,15 +229,21 @@ pub fn has_thumbnail(path: &Path) -> bool {
 /// `None` for other files, images over 64 MB, files that fail to decode, and PDFs
 /// when PDFium is not available.
 pub fn decode_thumbnail(path: &Path, side: u32) -> Option<ColorImage> {
-    let image = match visual_kind(path)? {
+    let kind = visual_kind(path)?;
+    let Ok(Opened::File(contents, size)) = open(path, MAX_IMAGE_BYTES) else {
+        return None;
+    };
+    let image = match kind {
         Visual::Image => {
-            if fs::metadata(path).ok()?.len() > MAX_IMAGE_BYTES {
+            if size > MAX_IMAGE_BYTES {
                 return None;
             }
             // Formats the fast path cannot handle (CMYK, 16-bit) fall back to full size.
-            decode_jpeg_scaled(path, side).or_else(|| decode_image(path).ok())?
+            contents
+                .jpeg_scaled(side)
+                .or_else(|| contents.image().ok())?
         }
-        Visual::Pdf => render_first_page(pdfium()?, path, side).ok()?,
+        Visual::Pdf => contents.pdf_first_page(pdfium()?, side).ok()?,
     };
     Some(to_color_image(image, side))
 }
@@ -139,10 +253,10 @@ pub fn decode_thumbnail(path: &Path, side: u32) -> Option<ColorImage> {
 ///
 /// # Returns
 ///
-/// `None` if `path` is not a JPEG, cannot be read, or uses a pixel format other than
-/// 8-bit RGB or grey.
-fn decode_jpeg_scaled(path: &Path, side: u32) -> Option<DynamicImage> {
-    let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(File::open(path).ok()?));
+/// `None` if the data is not a JPEG or uses a pixel format other than 8-bit RGB or
+/// grey.
+fn decode_jpeg_scaled(reader: impl Read, side: u32) -> Option<DynamicImage> {
+    let mut decoder = jpeg_decoder::Decoder::new(reader);
     let side = u16::try_from(side).unwrap_or(u16::MAX);
     let (width, height) = decoder.scale(side, side).ok()?;
     let pixels = decoder.decode().ok()?;
@@ -152,14 +266,6 @@ fn decode_jpeg_scaled(path: &Path, side: u32) -> Option<DynamicImage> {
         PixelFormat::L8 => GrayImage::from_raw(width, height, pixels).map(DynamicImage::from),
         PixelFormat::L16 | PixelFormat::CMYK32 => None,
     }
-}
-
-/// Decode an image, recognising its format from its content rather than its
-/// extension, so a PNG saved as `.jpg` still shows.
-fn decode_image(path: &Path) -> image::ImageResult<DynamicImage> {
-    image::ImageReader::open(path)?
-        .with_guessed_format()?
-        .decode()
 }
 
 /// Scale an image down to at most `side` pixels per side for display.
@@ -187,54 +293,14 @@ fn pdfium() -> Option<&'static Pdfium> {
         .as_ref()
 }
 
-/// Render a PDF's first page.
-fn load_pdf(path: &Path) -> Loaded {
+/// Render a PDF's first page for the preview pane.
+fn load_pdf(contents: &Contents<'_>) -> Loaded {
     let Some(pdfium) = pdfium() else {
         return Loaded::Error("PDF preview needs the PDFium library, which was not found".into());
     };
-    match render_first_page(pdfium, path, MAX_IMAGE_SIDE) {
+    match contents.pdf_first_page(pdfium, MAX_IMAGE_SIDE) {
         Ok(image) => Loaded::Image(to_color_image(image, MAX_IMAGE_SIDE)),
         Err(error) => Loaded::Error(format!("cannot render PDF: {error}")),
-    }
-}
-
-/// Render page one to fit `side` pixels per side.
-fn render_first_page(pdfium: &Pdfium, path: &Path, side: u32) -> Result<DynamicImage, PdfiumError> {
-    let document = pdfium.load_pdf_from_file(path, None)?;
-    let page = document.pages().first()?;
-    // Sides are at most a few thousand pixels, so this conversion cannot overflow.
-    let side = side as i32;
-    let config = PdfRenderConfig::new()
-        .set_target_width(side)
-        .set_maximum_height(side);
-    page.render_with_config(&config)?.as_image()
-}
-
-/// Decode an image and scale it down to at most [`MAX_IMAGE_SIDE`] pixels per side.
-fn load_image(path: &Path) -> Loaded {
-    match decode_image(path) {
-        Ok(image) => Loaded::Image(to_color_image(image, MAX_IMAGE_SIDE)),
-        Err(error) => Loaded::Error(format!("cannot decode image: {error}")),
-    }
-}
-
-/// Read the start of a file as text, or report it as binary.
-fn load_text(path: &Path) -> Loaded {
-    let mut buffer = Vec::with_capacity(TEXT_LIMIT + 1);
-    // Read one byte past the limit to learn whether the file was cut off.
-    let read =
-        File::open(path).and_then(|file| file.take(TEXT_LIMIT as u64 + 1).read_to_end(&mut buffer));
-    if let Err(error) = read {
-        return Loaded::Error(error.to_string());
-    }
-    if buffer[..buffer.len().min(BINARY_SNIFF)].contains(&0) {
-        return Loaded::Binary;
-    }
-    let truncated = buffer.len() > TEXT_LIMIT;
-    buffer.truncate(TEXT_LIMIT);
-    Loaded::Text {
-        text: String::from_utf8_lossy(&buffer).into_owned(),
-        truncated,
     }
 }
 
@@ -514,6 +580,36 @@ mod tests {
     }
 
     #[test]
+    fn files_inside_archives_preview_and_make_thumbnails() {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let mut jpeg = Vec::new();
+        RgbImage::from_fn(1600, 800, |x, _| image::Rgb([x as u8, 0, 0]))
+            .write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .expect("encode jpeg");
+        let zip = temp.path().join("photos.zip");
+        crate::archive::tests::write_zip(
+            &zip,
+            &[("trip/photo.jpg", &jpeg), ("trip/notes.txt", b"day one")],
+        );
+        let photo = zip.join("trip").join("photo.jpg");
+        assert_eq!(
+            decode_thumbnail(&photo, 128).expect("thumbnail").size,
+            [128, 64]
+        );
+        assert!(matches!(load(&photo), Loaded::Image(image) if image.size == [1024, 512]));
+        assert_eq!(
+            load(&zip.join("trip").join("notes.txt")),
+            Loaded::Text {
+                text: "day one".to_owned(),
+                truncated: false
+            }
+        );
+        assert_eq!(load(&zip.join("trip")), Loaded::Folder(2));
+        // The archive file itself is an ordinary (binary) file on disk.
+        assert_eq!(load(&zip), Loaded::Binary);
+    }
+
+    #[test]
     fn jpeg_thumbnails_decode_at_reduced_scale() {
         let temp = tempfile::tempdir().expect("create temp dir");
         let path = temp.path().join("photo.jpg");
@@ -521,7 +617,9 @@ mod tests {
             .save(&path)
             .expect("write jpeg");
         // 1/8 scale (200 x 100) is the smallest that still covers 128 pixels.
-        let scaled = decode_jpeg_scaled(&path, 128).expect("scaled decode");
+        let scaled = Contents::Disk(&path)
+            .jpeg_scaled(128)
+            .expect("scaled decode");
         assert_eq!((scaled.width(), scaled.height()), (200, 100));
         assert_eq!(
             decode_thumbnail(&path, 128).expect("thumbnail").size,
@@ -531,7 +629,10 @@ mod tests {
         image::RgbaImage::new(4, 4)
             .save_with_format(&png, image::ImageFormat::Png)
             .expect("write png");
-        assert!(decode_jpeg_scaled(&png, 128).is_none(), "not a JPEG inside");
+        assert!(
+            Contents::Disk(&png).jpeg_scaled(128).is_none(),
+            "not a JPEG inside"
+        );
         assert_eq!(decode_thumbnail(&png, 128).expect("fallback").size, [4, 4]);
     }
 

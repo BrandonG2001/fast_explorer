@@ -146,6 +146,11 @@ fn bench_thumbnail(c: &mut Criterion) {
     group.bench_function("jpeg_12mp", |b| {
         b.iter(|| black_box(decode_thumbnail(&photo, THUMBNAIL_SIDE)));
     });
+    let (_zip_dir, zip) = support::photo_zip();
+    let zipped = zip.join("photo.jpg");
+    group.bench_function("jpeg_12mp_in_20k_zip", |b| {
+        b.iter(|| black_box(decode_thumbnail(&zipped, THUMBNAIL_SIDE)));
+    });
     group.finish();
 }
 

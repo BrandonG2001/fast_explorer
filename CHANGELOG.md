@@ -65,6 +65,13 @@ All notable changes to this project are documented here. The format follows
   that is removed when the app closes. Moving, renaming, deleting or adding items
   inside an archive is refused with a message, and names that would escape the
   destination folder (`../`) are never extracted.
+- Previews and thumbnails work inside zip archives: images, PDFs and text are read
+  straight from the archive into memory. The archive read last stays open (until it
+  changes on disk), so a grid of photo tiles reads its table of contents once; a
+  12-megapixel photo's thumbnail takes 14 ms inside a 20,000-file zip, as on disk
+  (new benchmark and performance budget).
+- Thumbnails and image previews read each file in one go rather than in small
+  pieces: a 12-megapixel photo's thumbnail now takes 14 ms instead of 18 ms.
 
 ### Fixed
 

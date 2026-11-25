@@ -16,8 +16,9 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
 - **File clipboard**: Ctrl+C / Ctrl+X / Ctrl+V work with Explorer and Linux file
   managers in both directions.
 - **Preview pane** (Alt+P) for images, PDFs (first page), text files and folders.
-- **Zip archives** open like folders (read-only): browse them, open files from
-  them, and copy files and folders out with F5, paste or drag.
+- **Zip archives** open like folders (read-only): browse them with previews and
+  thumbnails, open files from them, and copy files and folders out with F5, paste
+  or drag.
 - **Search** (Ctrl+Shift+F): words or wildcards, in the current folder tree or
   everywhere; uses Everything on Windows when it is running, otherwise a built-in
   parallel search.
@@ -131,7 +132,7 @@ commands to show, and order them with Left / Right.
 | `src/preview.rs` | Preview pane and its background loader |
 | `src/pane.rs` | Lister/tab state: history, async loading, filter, sort, selection |
 | `src/entry.rs` | Directory entries and parallel directory listing |
-| `src/archive.rs` | Zip archives as read-only folders: listing and parallel extraction |
+| `src/archive.rs` | Zip archives as read-only folders: listing, reading files for previews, parallel extraction |
 | `src/ops.rs` | Copy/move/delete/rename/new folder and folder sizes |
 | `src/sidebar.rs` | Favorites and the lazy folder tree |
 | `src/watch.rs` | Live refresh: folder watching and debouncing |

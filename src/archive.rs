@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use chrono::{Local, NaiveDate};
@@ -341,6 +341,77 @@ impl Archive {
         }
         Ok(bytes)
     }
+}
+
+/// Read the start of a file inside an archive into memory, for previews and
+/// thumbnails.
+///
+/// The archive most recently read this way stays open (until it changes on disk),
+/// so a grid of thumbnails reads its table of contents once rather than per tile.
+///
+/// # Arguments
+///
+/// * `place` - The file inside the archive.
+/// * `limit` - The most bytes to read; a larger file is cut off there.
+///
+/// # Returns
+///
+/// The bytes read and the file's full (uncompressed) size, or `None` when `place`
+/// is not a file in the archive (a folder, or nothing at all).
+///
+/// # Errors
+///
+/// Returns `FsError::Archive` if the archive cannot be read or the file cannot be
+/// decompressed (for example an encrypted one).
+pub fn read_file(place: &ArchivePath, limit: u64) -> FsResult<Option<(Vec<u8>, u64)>> {
+    let mut archive = open_recent(&place.archive)?;
+    let Some(index) = archive.zip.index_for_name(&place.inner) else {
+        return Ok(None);
+    };
+    let error = |source| FsError::Archive {
+        path: place.archive.clone(),
+        source,
+    };
+    let mut file = archive.zip.by_index(index).map_err(error)?;
+    if file.is_dir() {
+        return Ok(None);
+    }
+    let size = file.size();
+    // The size comes from the archive, so it is only a hint for the allocation:
+    // `take` still stops at `limit` whatever the data really holds.
+    let capacity = usize::try_from(size.min(limit)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.by_ref()
+        .take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|source| error(ZipError::Io(source)))?;
+    Ok(Some((bytes, size)))
+}
+
+/// The archive [`read_file`] used last, with its modified time when opened.
+type RecentArchive = Option<(PathBuf, Option<SystemTime>, Archive)>;
+
+/// Shared by the preview and thumbnail threads; cloning an [`Archive`] out of it
+/// is cheap, so the lock is held only for a moment.
+static RECENT: Mutex<RecentArchive> = Mutex::new(None);
+
+/// The archive at `path`: the one opened last if the file has not changed since,
+/// otherwise freshly opened (and remembered in its place).
+fn open_recent(path: &Path) -> FsResult<Archive> {
+    let modified = fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok();
+    // A panic elsewhere while holding the lock leaves usable data: recover it.
+    let lock = || RECENT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((recent_path, recent_modified, archive)) = &*lock()
+        && recent_path == path
+        && *recent_modified == modified
+    {
+        return Ok(archive.clone());
+    }
+    let archive = Archive::open(path)?;
+    *lock() = Some((path.to_path_buf(), modified, archive.clone()));
+    Ok(archive)
 }
 
 /// A private temporary folder for files opened from archives (so other programs
@@ -705,6 +776,43 @@ pub(crate) mod tests {
         );
         drop(extracted);
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn files_are_read_into_memory_up_to_a_limit() {
+        let (_temp, path) = sample();
+        let inside = |name: &str| locate(&path.join(name)).expect("inside");
+        let (bytes, size) = read_file(&inside("readme.txt"), 100)
+            .expect("read")
+            .expect("a file");
+        assert_eq!((bytes.as_slice(), size), (b"hello".as_slice(), 5));
+        let (bytes, size) = read_file(&inside("readme.txt"), 2)
+            .expect("read")
+            .expect("a file");
+        assert_eq!((bytes.as_slice(), size), (b"he".as_slice(), 5));
+        // Folders (explicit or implied) and missing names are not files.
+        assert_eq!(read_file(&inside("docs"), 100).expect("read"), None);
+        assert_eq!(read_file(&inside("implied"), 100).expect("read"), None);
+        assert_eq!(read_file(&inside("missing.txt"), 100).expect("read"), None);
+    }
+
+    #[test]
+    fn a_changed_archive_is_read_afresh() {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let path = temp.path().join("changing.zip");
+        write_zip(&path, &[("a.txt", b"old")]);
+        let place = locate(&path.join("a.txt")).expect("inside");
+        let read = || read_file(&place, 100).expect("read").expect("a file").0;
+        assert_eq!(read(), b"old");
+        write_zip(&path, &[("a.txt", b"new contents")]);
+        // Make sure the modified time differs even on coarse-grained file systems.
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(later))
+            .expect("touch");
+        assert_eq!(read(), b"new contents");
     }
 
     #[test]

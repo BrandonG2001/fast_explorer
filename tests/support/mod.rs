@@ -47,7 +47,20 @@ pub fn write_zip(path: &Path, files: &[(&str, &[u8])]) {
 /// A zip of [`FLAT_FILES`] empty files: most at its root, every twentieth in one of
 /// [`TREE_DIRS`] folders, like a large photo or source archive.
 pub fn big_zip() -> (TempDir, PathBuf) {
-    use std::io::BufWriter;
+    big_zip_with(&[])
+}
+
+/// [`big_zip`] plus a [`photo`] stored as `photo.jpg`, to time thumbnails of
+/// photos inside a large archive.
+pub fn photo_zip() -> (TempDir, PathBuf) {
+    let (_photo_dir, photo) = photo();
+    let jpeg = fs::read(&photo).expect("read photo");
+    big_zip_with(&[("photo.jpg", &jpeg)])
+}
+
+/// Write the [`big_zip`] entries, then `extra` (name, contents), stored uncompressed.
+fn big_zip_with(extra: &[(&str, &[u8])]) -> (TempDir, PathBuf) {
+    use std::io::{BufWriter, Write};
     let temp = tempfile::tempdir().expect("create temp dir");
     let path = temp.path().join("big.zip");
     let file = BufWriter::new(File::create(&path).expect("create zip"));
@@ -61,6 +74,10 @@ pub fn big_zip() -> (TempDir, PathBuf) {
             file_name(index)
         };
         writer.start_file(name, stored).expect("start zip member");
+    }
+    for (name, contents) in extra {
+        writer.start_file(*name, stored).expect("start zip member");
+        writer.write_all(contents).expect("write zip member");
     }
     writer.finish().expect("finish zip");
     (temp, path)
