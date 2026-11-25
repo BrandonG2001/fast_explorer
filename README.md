@@ -90,6 +90,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+H | Show hidden files |
 | Ctrl+Shift+D / Ctrl+Shift+B | Toggle dual listers / sidebar |
 | Alt+P | Toggle the preview pane |
+| Alt+T | Thumbnails view for the active lister (arrows move by tile and row) |
 | F1 | Keyboard shortcuts (view and change them) |
 
 These are the defaults. Press **F1** (or the **Shortcuts** toolbar button) to change
@@ -120,6 +121,7 @@ commands to show, and order them with Left / Right.
 | `src/watch.rs` | Live refresh: folder watching and debouncing |
 | `src/batch_rename.rs` | Batch rename: name rules, checks, two-phase apply |
 | `src/clipboard.rs` | File and text clipboard |
+| `src/thumbnails.rs` | Thumbnail cache and background decoding workers |
 | `src/command.rs` | Command enum, default shortcuts and the customizable keymap |
 | `src/dialog.rs` | Modal dialogs |
 | `src/dnd.rs` | Drag-and-drop targets and copy/move rules |

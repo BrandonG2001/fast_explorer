@@ -25,6 +25,7 @@ use crate::settings::{
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::sort::SortColumn;
 use crate::theme::Theme;
+use crate::thumbnails::Thumbnails;
 use crate::watch::{self, FolderWatcher};
 
 /// Rows moved by Page Up / Page Down.
@@ -150,6 +151,9 @@ pub struct ExplorerApp {
     /// Refreshes listers when their folders change outside the app.
     watcher: FolderWatcher,
     preview: Preview,
+    thumbnails: Thumbnails,
+    /// Tiles per row in each lister's thumbnail grid (last frame), for Up/Down.
+    grid_columns: [Option<usize>; 2],
     search_panel: SearchPanel,
     clipboard: FileClipboard,
     /// The folder last shown in the window title.
@@ -213,6 +217,8 @@ impl ExplorerApp {
         Self {
             sidebar: Sidebar::new(ctx),
             preview: Preview::new(ctx),
+            thumbnails: Thumbnails::new(ctx),
+            grid_columns: [None; 2],
             search_panel: SearchPanel::default(),
             clipboard: FileClipboard::new(),
             title_path: None,
@@ -392,6 +398,10 @@ impl ExplorerApp {
             Command::ToggleDualPane => self.settings.dual_pane = !self.settings.dual_pane,
             Command::ToggleSidebar => self.settings.show_sidebar = !self.settings.show_sidebar,
             Command::TogglePreview => self.settings.show_preview = !self.settings.show_preview,
+            Command::ToggleThumbnails => {
+                let shown = &mut self.settings.thumbnails[active];
+                *shown = !*shown;
+            }
             Command::FocusPath => {
                 let text = self.active_tab().path().display().to_string();
                 self.active_pane().path_edit = Some(text);
@@ -521,6 +531,7 @@ impl ExplorerApp {
         for tab in self.all_tabs_mut() {
             tab.poll();
         }
+        self.thumbnails.poll(ctx);
         self.refresh_changed_folders(ctx);
         // Drain every size result that arrived since the last frame, then apply them
         // to each tab in a single pass (instead of one listing scan per result).
@@ -774,16 +785,25 @@ impl ExplorerApp {
         if let Some(command) = self.keymap.consume(ctx) {
             return self.execute(command, ctx);
         }
+        // In the thumbnail grid Up/Down move a whole row and Left/Right one tile; in
+        // the table a "row" is one entry and Left/Right do nothing.
+        let (row, sideways) = match self.grid_columns[self.active_index()] {
+            Some(columns) => (isize::try_from(columns).unwrap_or(isize::MAX), 1),
+            None => (1, 0),
+        };
         let (movement, modifiers, typed, time) = ctx.input(|input| {
             let movement = [
-                (Key::ArrowUp, -1),
-                (Key::ArrowDown, 1),
-                (Key::PageUp, -PAGE_ROWS),
-                (Key::PageDown, PAGE_ROWS),
+                (Key::ArrowUp, -row),
+                (Key::ArrowDown, row),
+                (Key::ArrowLeft, -sideways),
+                (Key::ArrowRight, sideways),
+                (Key::PageUp, -PAGE_ROWS.saturating_mul(row)),
+                (Key::PageDown, PAGE_ROWS.saturating_mul(row)),
                 (Key::Home, isize::MIN),
                 (Key::End, isize::MAX),
             ]
             .into_iter()
+            .filter(|&(_, delta)| delta != 0)
             .find(|&(key, _)| input.key_pressed(key))
             .map(|(_, delta)| delta);
             let typed: String = input
@@ -837,6 +857,10 @@ impl ExplorerApp {
                     (Command::ToggleSidebar, self.settings.show_sidebar),
                     (Command::TogglePreview, self.settings.show_preview),
                     (Command::ToggleHidden, self.settings.show_hidden),
+                    (
+                        Command::ToggleThumbnails,
+                        self.settings.thumbnails[self.settings.active_pane],
+                    ),
                 ];
                 for (toggle, on) in toggles {
                     if command_button(ui, &self.keymap, toggle, Some(on)) {
@@ -1023,6 +1047,8 @@ impl ExplorerApp {
         let folder_color = self.settings.theme.folder_color();
         let columns = &self.settings.columns;
         let keymap = &self.keymap;
+        let shows_thumbnails = self.settings.thumbnails;
+        let thumbnails = &mut self.thumbnails;
         let style = |index: usize| ListerStyle {
             is_active: index == active,
             folder_color,
@@ -1030,7 +1056,8 @@ impl ExplorerApp {
             keymap,
         };
         if !self.settings.dual_pane {
-            let output = show_lister(ui, &mut self.panes[active], active, style(active));
+            let grid = shows_thumbnails[active].then_some(thumbnails);
+            let output = show_lister(ui, &mut self.panes[active], active, style(active), grid);
             return vec![(active, output)];
         }
         let [left, right] = &mut self.panes;
@@ -1056,10 +1083,12 @@ impl ExplorerApp {
             .size_range(minimum..=maximum)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                outputs.push((0, show_lister(ui, left, 0, style(0))))
+                let grid = shows_thumbnails[0].then_some(&mut *thumbnails);
+                outputs.push((0, show_lister(ui, left, 0, style(0), grid)));
             });
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            outputs.push((1, show_lister(ui, right, 1, style(1))))
+            let grid = shows_thumbnails[1].then_some(thumbnails);
+            outputs.push((1, show_lister(ui, right, 1, style(1), grid)));
         });
         outputs
     }
@@ -1270,6 +1299,11 @@ impl eframe::App for ExplorerApp {
         let outputs = egui::CentralPanel::default()
             .show(ui, |ui| self.listers(ui))
             .inner;
+        self.thumbnails.publish();
+        self.grid_columns = [None; 2];
+        for (index, output) in &outputs {
+            self.grid_columns[*index] = output.grid_columns;
+        }
         self.drop_external_files(&outputs, &ctx);
         for (index, output) in outputs {
             if output.activated {

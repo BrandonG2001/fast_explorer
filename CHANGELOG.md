@@ -39,6 +39,14 @@ All notable changes to this project are documented here. The format follows
   command and lets you record new keys, remove them, or reset to the defaults. Taking
   a combination from another command moves it and says so. Menus, buttons and the
   list all show the current keys, and changes are saved with the settings.
+- Thumbnails view (Alt+T, or the toolbar), per lister: a grid of tiles showing a
+  picture of each image and the first page of each PDF, with large glyphs for
+  everything else. Tiles select, open, drag, drop, rename and have the same menus as
+  table rows; arrow keys move by tile and by row. Thumbnails are decoded on
+  background threads, only for tiles on screen (scrolling past thousands of photos
+  queues nothing), and cached (up to 600) until the file changes.
+- JPEG thumbnails decode at reduced scale: a 12-megapixel photo takes 18 ms instead
+  of 37 ms (new benchmark and a 100 ms performance budget).
 - Custom toolbar: Layout > Customize toolbar chooses which command buttons the
   toolbar shows and in what order.
 
@@ -47,6 +55,8 @@ All notable changes to this project are documented here. The format follows
 - An empty search query no longer lists every file (with Everything) or nothing
   (built-in): it simply does not search.
 - The preview pane no longer shrinks to one line when nothing is selected.
+- Images whose extension does not match their content (e.g. a PNG named `.jpg`)
+  now preview: the format is recognised from the file itself.
 - The preview pane at the bottom no longer creeps up to the top of the window while
   showing a file: it grew by a few pixels on every repaint.
 - The toolbar's theme selector had no accessible name (screen readers announced an

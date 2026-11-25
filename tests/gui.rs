@@ -346,3 +346,61 @@ fn preview_pane_keeps_its_size_while_showing_a_file() {
         );
     }
 }
+
+/// Start in the thumbnails view on a folder holding `a_dir`, `b_dir`, `c_dir` and
+/// `photo.png`, in a window narrow enough for two tiles per row:
+/// `[a_dir, b_dir]` then `[c_dir, photo.png]`.
+fn start_thumbnails() -> (TempDir, Harness<'static, ExplorerApp>) {
+    let temp = tempfile::tempdir().expect("create temp dir");
+    for name in ["a_dir", "b_dir", "c_dir"] {
+        fs::create_dir(temp.path().join(name)).expect("create folder");
+    }
+    image::RgbaImage::new(64, 32)
+        .save(temp.path().join("photo.png"))
+        .expect("write png");
+    let settings = Settings {
+        tabs: [
+            vec![temp.path().to_path_buf()],
+            vec![temp.path().to_path_buf()],
+        ],
+        dual_pane: false,
+        show_sidebar: false,
+        thumbnails: [true, true],
+        ..Settings::default()
+    };
+    let harness = Harness::builder()
+        .with_size(egui::vec2(340.0, 700.0))
+        .build_eframe(move |creation| ExplorerApp::with_settings(creation, settings));
+    (temp, harness)
+}
+
+#[test]
+fn thumbnails_view_toggles_with_alt_t() {
+    let (_temp, mut harness) = start_thumbnails();
+    wait_for(&mut harness, "photo.png");
+    harness.key_press_modifiers(Modifiers::ALT, Key::T);
+    harness.run_steps(2);
+    assert!(!harness.state().settings().thumbnails[0]);
+    // The detail table is back: it has column headers.
+    wait_for(&mut harness, "Size");
+}
+
+#[test]
+fn arrow_keys_move_by_row_and_tile_in_the_thumbnail_grid() {
+    let (temp, mut harness) = start_thumbnails();
+    wait_for(&mut harness, "photo.png");
+    harness.run_steps(4);
+    // Down moves a whole row: a_dir -> c_dir (one item down would be b_dir).
+    press(&mut harness, Key::Home);
+    press(&mut harness, Key::ArrowDown);
+    press(&mut harness, Key::Enter);
+    assert_eq!(harness.state().active_folder(), temp.path().join("c_dir"));
+
+    // Right moves one tile: a_dir -> b_dir.
+    press(&mut harness, Key::Backspace);
+    wait_for(&mut harness, "photo.png");
+    press(&mut harness, Key::Home);
+    press(&mut harness, Key::ArrowRight);
+    press(&mut harness, Key::Enter);
+    assert_eq!(harness.state().active_folder(), temp.path().join("b_dir"));
+}

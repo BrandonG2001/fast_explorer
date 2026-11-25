@@ -23,6 +23,10 @@ open = "5.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1.0", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+# Thumbnails: decodes JPEGs directly at 1/2, 1/4 or 1/8 scale, several times faster
+# than decoding full size and shrinking. No `rayon` feature: the thumbnail workers
+# already decode many images in parallel.
+jpeg-decoder = { version = "0.3", default-features = false }
 
 # Not used directly: enables winit's client-side window decorations on Linux.
 # Wayland compositors such as GNOME draw no title bar for apps, so without this the

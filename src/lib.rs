@@ -23,4 +23,5 @@ pub mod settings;
 pub mod sidebar;
 pub mod sort;
 pub mod theme;
+pub mod thumbnails;
 pub mod watch;

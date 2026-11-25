@@ -20,8 +20,10 @@ mod support;
 use std::time::{Duration, Instant};
 
 use fast_explorer::ops::tree_totals;
+use fast_explorer::preview::decode_thumbnail;
 use fast_explorer::search::{Matcher, Scope, built_in_search};
 use fast_explorer::sort::{SortSpec, sort_entries};
+use fast_explorer::thumbnails::THUMBNAIL_SIDE;
 
 /// How to run these tests; shown when they are run the wrong way.
 const RUN_COMMAND: &str =
@@ -74,6 +76,9 @@ const FILTER_BUDGET: Budget = Budget::everywhere(Duration::from_millis(16));
 const FOLDER_SIZES_BUDGET: Budget = Budget::everywhere(Duration::from_millis(250));
 /// Built-in search over 100 folders holding 10,000 files (measured 1.3 ms).
 const SEARCH_BUDGET: Budget = Budget::everywhere(Duration::from_millis(250));
+/// One thumbnail of a 12-megapixel JPEG (measured 18 ms, down from 37 ms decoding at
+/// full size). Each decoding thread fills a screen of photo tiles at this rate.
+const THUMBNAIL_BUDGET: Budget = Budget::everywhere(Duration::from_millis(100));
 /// Copying 1,000 small files (measured 0.42 s; antivirus scanning adds variance).
 const COPY_BUDGET: Budget = Budget::everywhere(Duration::from_secs(3));
 
@@ -191,4 +196,14 @@ fn built_in_search_is_quick() {
         std::hint::black_box(receiver.iter().count());
     });
     assert_within("searching a 10k-file tree", measured, SEARCH_BUDGET);
+}
+
+#[test]
+#[ignore = "release-only performance budget"]
+fn photo_thumbnails_are_quick() {
+    let (_dir, photo) = support::photo();
+    let measured = best_of(|| {
+        std::hint::black_box(decode_thumbnail(&photo, THUMBNAIL_SIDE).expect("thumbnail"));
+    });
+    assert_within("a 12-megapixel JPEG thumbnail", measured, THUMBNAIL_BUDGET);
 }

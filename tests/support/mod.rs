@@ -28,6 +28,8 @@ pub const TREE_DIRS: usize = 100;
 pub const TREE_FILES_PER_DIR: usize = 100;
 /// Files copied by the copy benchmark.
 pub const COPY_FILES: usize = 1_000;
+/// Width and height of the photo fixture: 12 megapixels, a typical camera photo.
+pub const PHOTO_SIZE: (u32, u32) = (4_000, 3_000);
 
 /// Realistic, varied name for file number `index`: mixed case, embedded numbers
 /// (so natural sorting has work to do) and several extensions.
@@ -118,4 +120,18 @@ pub fn loaded_tab(dir: &Path, ctx: &egui::Context) -> Tab {
         std::thread::yield_now();
     }
     tab
+}
+
+/// A 12-megapixel JPEG with a colour gradient (so it does not compress to nothing),
+/// for measuring how long a thumbnail of a typical photo takes.
+pub fn photo() -> (TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let path = dir.path().join("photo.jpg");
+    let (width, height) = PHOTO_SIZE;
+    // The gradient wraps every 256 pixels; `as u8` keeps the low 8 bits.
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([x as u8, y as u8, (x ^ y) as u8])
+    });
+    image.save(&path).expect("write photo");
+    (dir, path)
 }

@@ -64,6 +64,8 @@ pub enum Command {
     ToggleSidebar,
     /// Show or hide the preview pane.
     TogglePreview,
+    /// Show the active lister as thumbnails instead of a detail table.
+    ToggleThumbnails,
     /// Edit the path bar.
     FocusPath,
     /// Focus the quick filter.
@@ -96,7 +98,7 @@ pub enum Command {
 
 impl Command {
     /// Every command, in the order the shortcut editor lists them.
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         Self::Open,
         Self::OpenInOtherPane,
         Self::GoUp,
@@ -134,6 +136,7 @@ impl Command {
         Self::ToggleDualPane,
         Self::ToggleSidebar,
         Self::TogglePreview,
+        Self::ToggleThumbnails,
         Self::OpenSettings,
         Self::Shortcuts,
         Self::CustomizeToolbar,
@@ -168,6 +171,7 @@ impl Command {
             Self::ToggleDualPane => "Dual listers",
             Self::ToggleSidebar => "Sidebar",
             Self::TogglePreview => "Preview",
+            Self::ToggleThumbnails => "Thumbnails",
             Self::FocusPath => "Edit path",
             Self::FocusFilter => "Quick filter",
             Self::AddFavorite => "Add to favorites",
@@ -230,6 +234,7 @@ const DEFAULT_SHORTCUTS: &[(KeyboardShortcut, Command)] = &[
     (key(CTRL_SHIFT, Key::D), Command::ToggleDualPane),
     (key(CTRL_SHIFT, Key::B), Command::ToggleSidebar),
     (key(Modifiers::ALT, Key::P), Command::TogglePreview),
+    (key(Modifiers::ALT, Key::T), Command::ToggleThumbnails),
     (key(CTRL, Key::L), Command::FocusPath),
     (key(CTRL_SHIFT, Key::F), Command::Search),
     (key(CTRL, Key::F), Command::FocusFilter),

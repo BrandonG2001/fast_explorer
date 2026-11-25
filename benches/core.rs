@@ -15,8 +15,10 @@ use std::time::Duration;
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use fast_explorer::entry::list_directory;
 use fast_explorer::ops::tree_totals;
+use fast_explorer::preview::decode_thumbnail;
 use fast_explorer::search::{Matcher, Scope, built_in_search};
 use fast_explorer::sort::{SortColumn, SortSpec, natural_cmp, sort_entries};
+use fast_explorer::thumbnails::THUMBNAIL_SIDE;
 
 /// Reading a large folder: the cost behind every navigation.
 fn bench_listing(c: &mut Criterion) {
@@ -135,6 +137,17 @@ fn bench_search(c: &mut Criterion) {
     group.finish();
 }
 
+/// One thumbnail of a 12-megapixel JPEG (decoding dominates).
+fn bench_thumbnail(c: &mut Criterion) {
+    let (_dir, photo) = support::photo();
+    let mut group = c.benchmark_group("thumbnail");
+    group.sample_size(20);
+    group.bench_function("jpeg_12mp", |b| {
+        b.iter(|| black_box(decode_thumbnail(&photo, THUMBNAIL_SIDE)));
+    });
+    group.finish();
+}
+
 /// Copying many small files through the background operation path.
 fn bench_copy(c: &mut Criterion) {
     let source = support::copy_source();
@@ -161,6 +174,7 @@ criterion_group!(
     bench_filter,
     bench_folder_sizes,
     bench_search,
+    bench_thumbnail,
     bench_copy
 );
 criterion_main!(benches);

@@ -127,6 +127,8 @@ pub struct Settings {
     pub key_overrides: Vec<KeyOverride>,
     /// The toolbar's command buttons, in order.
     pub toolbar: Vec<Command>,
+    /// Whether each lister shows thumbnails instead of the detail table.
+    pub thumbnails: [bool; 2],
 }
 
 /// The user-editable preferences, as shown in the settings window.
@@ -293,6 +295,7 @@ impl Default for Settings {
             layouts: Vec::new(),
             key_overrides: Vec::new(),
             toolbar: DEFAULT_TOOLBAR.to_vec(),
+            thumbnails: [false; 2],
         }
     }
 }

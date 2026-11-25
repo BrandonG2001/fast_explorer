@@ -4,14 +4,15 @@
 //! so holding an arrow key through a folder of large photos never queues work up.
 
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use egui::{ColorImage, RichText, TextureHandle, TextureOptions, Ui};
-use image::DynamicImage;
+use image::{DynamicImage, GrayImage, RgbImage};
+use jpeg_decoder::PixelFormat;
 use pdfium_render::prelude::{PdfRenderConfig, Pdfium, PdfiumError};
 
 use crate::format::{format_size, format_time, path_label};
@@ -67,27 +68,101 @@ pub fn load(path: &Path) -> Loaded {
             Err(error) => Loaded::Error(error.to_string()),
         };
     }
-    let is_image = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| IMAGE_EXTENSIONS.contains(&extension.to_lowercase().as_str()));
-    if is_image && metadata.len() <= MAX_IMAGE_BYTES {
-        return load_image(path);
+    match visual_kind(path) {
+        Some(Visual::Image) if metadata.len() <= MAX_IMAGE_BYTES => load_image(path),
+        Some(Visual::Pdf) => load_pdf(path),
+        Some(Visual::Image) | None => load_text(path),
     }
-    let is_pdf = path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
-    if is_pdf {
-        return load_pdf(path);
-    }
-    load_text(path)
 }
 
-/// Scale an image down to at most [`MAX_IMAGE_SIDE`] pixels per side for display.
-fn to_color_image(image: DynamicImage) -> ColorImage {
+/// Files shown as a picture: images, and PDFs (their first page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Visual {
+    /// A format the `image` crate decodes.
+    Image,
+    /// A PDF, rendered with PDFium.
+    Pdf,
+}
+
+/// Whether `path` is shown as a picture, judged by its extension.
+fn visual_kind(path: &Path) -> Option<Visual> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+        Some(Visual::Image)
+    } else if extension == "pdf" {
+        Some(Visual::Pdf)
+    } else {
+        None
+    }
+}
+
+/// Whether [`decode_thumbnail`] can make a picture of `path` (by its extension).
+///
+/// # Arguments
+///
+/// * `path` - The file to check.
+pub fn has_thumbnail(path: &Path) -> bool {
+    visual_kind(path).is_some()
+}
+
+/// A small picture of an image or a PDF's first page, at most `side` pixels per side.
+///
+/// # Arguments
+///
+/// * `path` - The image or PDF.
+/// * `side` - The largest width or height wanted, in pixels.
+///
+/// # Returns
+///
+/// `None` for other files, images over 64 MB, files that fail to decode, and PDFs
+/// when PDFium is not available.
+pub fn decode_thumbnail(path: &Path, side: u32) -> Option<ColorImage> {
+    let image = match visual_kind(path)? {
+        Visual::Image => {
+            if fs::metadata(path).ok()?.len() > MAX_IMAGE_BYTES {
+                return None;
+            }
+            // Formats the fast path cannot handle (CMYK, 16-bit) fall back to full size.
+            decode_jpeg_scaled(path, side).or_else(|| decode_image(path).ok())?
+        }
+        Visual::Pdf => render_first_page(pdfium()?, path, side).ok()?,
+    };
+    Some(to_color_image(image, side))
+}
+
+/// Decode a JPEG at the smallest of 1/1, 1/2, 1/4 or 1/8 scale that still covers
+/// `side` pixels, skipping most of the decoding work for large photos.
+///
+/// # Returns
+///
+/// `None` if `path` is not a JPEG, cannot be read, or uses a pixel format other than
+/// 8-bit RGB or grey.
+fn decode_jpeg_scaled(path: &Path, side: u32) -> Option<DynamicImage> {
+    let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(File::open(path).ok()?));
+    let side = u16::try_from(side).unwrap_or(u16::MAX);
+    let (width, height) = decoder.scale(side, side).ok()?;
+    let pixels = decoder.decode().ok()?;
+    let (width, height) = (u32::from(width), u32::from(height));
+    match decoder.info()?.pixel_format {
+        PixelFormat::RGB24 => RgbImage::from_raw(width, height, pixels).map(DynamicImage::from),
+        PixelFormat::L8 => GrayImage::from_raw(width, height, pixels).map(DynamicImage::from),
+        PixelFormat::L16 | PixelFormat::CMYK32 => None,
+    }
+}
+
+/// Decode an image, recognising its format from its content rather than its
+/// extension, so a PNG saved as `.jpg` still shows.
+fn decode_image(path: &Path) -> image::ImageResult<DynamicImage> {
+    image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .decode()
+}
+
+/// Scale an image down to at most `side` pixels per side for display.
+fn to_color_image(image: DynamicImage, side: u32) -> ColorImage {
     // `thumbnail` keeps the aspect ratio and is much faster than `resize`.
-    let image = if image.width().max(image.height()) > MAX_IMAGE_SIDE {
-        image.thumbnail(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE)
+    let image = if image.width().max(image.height()) > side {
+        image.thumbnail(side, side)
     } else {
         image
     };
@@ -113,17 +188,18 @@ fn load_pdf(path: &Path) -> Loaded {
     let Some(pdfium) = pdfium() else {
         return Loaded::Error("PDF preview needs the PDFium library, which was not found".into());
     };
-    match render_first_page(pdfium, path) {
-        Ok(image) => Loaded::Image(to_color_image(image)),
+    match render_first_page(pdfium, path, MAX_IMAGE_SIDE) {
+        Ok(image) => Loaded::Image(to_color_image(image, MAX_IMAGE_SIDE)),
         Err(error) => Loaded::Error(format!("cannot render PDF: {error}")),
     }
 }
 
-/// Render page one at preview size.
-fn render_first_page(pdfium: &Pdfium, path: &Path) -> Result<DynamicImage, PdfiumError> {
+/// Render page one to fit `side` pixels per side.
+fn render_first_page(pdfium: &Pdfium, path: &Path, side: u32) -> Result<DynamicImage, PdfiumError> {
     let document = pdfium.load_pdf_from_file(path, None)?;
     let page = document.pages().first()?;
-    let side = MAX_IMAGE_SIDE as i32;
+    // Sides are at most a few thousand pixels, so this conversion cannot overflow.
+    let side = side as i32;
     let config = PdfRenderConfig::new()
         .set_target_width(side)
         .set_maximum_height(side);
@@ -132,8 +208,8 @@ fn render_first_page(pdfium: &Pdfium, path: &Path) -> Result<DynamicImage, Pdfiu
 
 /// Decode an image and scale it down to at most [`MAX_IMAGE_SIDE`] pixels per side.
 fn load_image(path: &Path) -> Loaded {
-    match image::open(path) {
-        Ok(image) => Loaded::Image(to_color_image(image)),
+    match decode_image(path) {
+        Ok(image) => Loaded::Image(to_color_image(image, MAX_IMAGE_SIDE)),
         Err(error) => Loaded::Error(format!("cannot decode image: {error}")),
     }
 }
@@ -403,6 +479,56 @@ mod tests {
         let path = temp.path().join("broken.pdf");
         fs::write(&path, b"%PDF-1.4 not really").expect("write");
         assert!(matches!(load(&path), Loaded::Error(message) if message.contains("PDF")));
+    }
+
+    #[test]
+    fn thumbnails_fit_the_requested_side() {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let png = temp.path().join("wide.PNG");
+        image::RgbaImage::new(300, 150)
+            .save(&png)
+            .expect("write png");
+        let thumbnail = decode_thumbnail(&png, 128).expect("png thumbnail");
+        assert_eq!(thumbnail.size, [128, 64], "keeps the 2:1 aspect ratio");
+        // Images already smaller than the side are not enlarged.
+        assert_eq!(decode_thumbnail(&png, 512).expect("png").size, [300, 150]);
+
+        let text = temp.path().join("notes.txt");
+        fs::write(&text, "hello").expect("write text");
+        assert!(!has_thumbnail(&text));
+        assert_eq!(decode_thumbnail(&text, 128), None);
+        let broken = temp.path().join("broken.jpg");
+        fs::write(&broken, "not a jpeg").expect("write broken");
+        assert!(has_thumbnail(&broken));
+        assert_eq!(decode_thumbnail(&broken, 128), None);
+
+        if pdfium().is_some() {
+            let pdf = temp.path().join("doc.pdf");
+            fs::write(&pdf, tiny_pdf()).expect("write pdf");
+            assert_eq!(decode_thumbnail(&pdf, 128).expect("pdf").size, [128, 64]);
+        }
+    }
+
+    #[test]
+    fn jpeg_thumbnails_decode_at_reduced_scale() {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let path = temp.path().join("photo.jpg");
+        RgbImage::from_fn(1600, 800, |x, _| image::Rgb([x as u8, 0, 0]))
+            .save(&path)
+            .expect("write jpeg");
+        // 1/8 scale (200 x 100) is the smallest that still covers 128 pixels.
+        let scaled = decode_jpeg_scaled(&path, 128).expect("scaled decode");
+        assert_eq!((scaled.width(), scaled.height()), (200, 100));
+        assert_eq!(
+            decode_thumbnail(&path, 128).expect("thumbnail").size,
+            [128, 64]
+        );
+        let png = temp.path().join("not-a-jpeg.jpg");
+        image::RgbaImage::new(4, 4)
+            .save_with_format(&png, image::ImageFormat::Png)
+            .expect("write png");
+        assert!(decode_jpeg_scaled(&png, 128).is_none(), "not a JPEG inside");
+        assert_eq!(decode_thumbnail(&png, 128).expect("fallback").size, [4, 4]);
     }
 
     #[test]
