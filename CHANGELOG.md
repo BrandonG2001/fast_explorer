@@ -51,6 +51,12 @@ All notable changes to this project are documented here. The format follows
   of 37 ms (new benchmark and a 100 ms performance budget).
 - Custom toolbar: Layout > Customize toolbar chooses which command buttons the
   toolbar shows and in what order.
+- Installers: a Windows setup program (per-user by default, no administrator
+  prompt; Start menu entry and uninstaller) and Debian packages for x86-64 and
+  ARM64 (menu entry, icon, `fast-explorer` command). Releases smoke-test both by
+  installing, checking and uninstalling them. The window now reports the
+  `fast-explorer` app id, so Linux desktops show its menu icon for it; settings
+  stay where they were.
 - Zip archives open like folders (Enter or double-click), read-only. Only the zip's
   table of contents is read, so a 20,000-file archive opens in about 15 ms (new
   benchmark and a 150 ms performance budget); folder sizes inside show at once.
@@ -80,6 +86,16 @@ All notable changes to this project are documented here. The format follows
 - The sort performance budget allows 250 ms on CI (still 150 ms locally): GitHub's
   shared Windows runners measured identical code at 63-158 ms, which could block a
   release on runner noise alone.
+
+- Slow folders (network shares, huge folders on spinning disks) fill in while they
+  load: entries read so far appear every 150 ms, sorted, and can be selected right
+  away. Folders read within 150 ms still appear all at once, so opening a local
+  20,000-file folder is unchanged (16 ms). Refreshes keep the current listing until
+  the new one is complete, so it never shrinks and regrows.
+- The sidebar's folder tree reads expanded folders in the background (with a
+  spinner) instead of on the UI thread, so expanding a slow network folder no
+  longer freezes the window. It also reads only entry types, skipping the
+  per-file `stat` call a full listing makes on Linux.
 
 ## [0.3.0] - 2026-11-24
 

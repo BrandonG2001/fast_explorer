@@ -44,6 +44,19 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
 - **Zoom** with Ctrl+mouse wheel or Ctrl +/-.
 - Session (tabs, theme, zoom, favorites, layout) is restored on the next start.
 
+## Installing
+
+Each [GitHub release](https://github.com/BrandonG2001/fast_explorer/releases) has:
+
+| Download | Platform | Notes |
+|---|---|---|
+| `fast_explorer-vX.Y.Z-windows-x86_64-setup.exe` | Windows x86-64 | Installs for you alone without an administrator prompt (or for all users, if you choose), adds a Start menu entry and an uninstaller. It is not code-signed, so Windows SmartScreen asks once: choose "More info", then "Run anyway". |
+| `fast-explorer_X.Y.Z_amd64.deb` / `_arm64.deb` | Debian, Ubuntu and derivatives | `sudo apt install ./fast-explorer_*.deb`; adds `fast-explorer` and a menu entry. |
+| `.zip` / `.tar.gz` | All | Portable: unpack anywhere and run the executable inside. |
+
+Settings live in `%APPDATA%\Fast Explorer` on Windows and `~/.local/share/fastexplorer`
+on Linux, and are kept when the app is uninstalled.
+
 ## Building
 
 Requires a recent stable Rust toolchain (edition 2024).
@@ -138,6 +151,7 @@ commands to show, and order them with Left / Right.
 | `tests/performance.rs` | Performance budget tests |
 | `tests/support/` | Fixture generators shared by benchmarks and budgets |
 | `.github/` | CI, benchmark and release workflows (see below) |
+| `packaging/` | Windows installer (Inno Setup) and Debian package scripts |
 
 ## Development
 
@@ -198,7 +212,7 @@ GitHub Actions runs three workflows, all sharing one setup step
 |---|---|---|
 | `ci.yml` | Every push to `main`/`master` and every pull request | `cargo fmt --check`, then on Windows x86-64, Linux x86-64 and Linux ARM64: clippy (`-D warnings`, benchmarks included), all tests, docs (`-D warnings`) and the performance budgets |
 | `bench.yml` | Push to `main`/`master`, or run manually | Full criterion suite on Windows and Linux; HTML reports are kept 90 days as `criterion-*` artifacts |
-| `release.yml` | Pushing a `v*` tag | Checks the tag matches `Cargo.toml`, runs all of CI, builds the three platforms and publishes a GitHub release with `.zip` / `.tar.gz` packages |
+| `release.yml` | Pushing a `v*` tag, or by hand | Checks the tag matches `Cargo.toml`, runs all of CI, builds the three platforms, then builds and smoke-tests (installs, checks, uninstalls) the Windows installer and the Debian packages, and publishes them with the `.zip` / `.tar.gz` packages as a GitHub release. Run by hand, it builds and tests the packages without publishing. |
 
 To release, bump `version` in `Cargo.toml`, move the CHANGELOG's Unreleased notes
 under the new version, commit, then:

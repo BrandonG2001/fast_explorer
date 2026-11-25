@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use fast_explorer::entry::{FileEntry, list_directory};
 use fast_explorer::ops::{ConflictPolicy, OpHandle, Operation, TransferKind};
-use fast_explorer::pane::Tab;
+use fast_explorer::pane::{LoadState, Tab};
 use fast_explorer::sort::SortSpec;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use tempfile::TempDir;
@@ -150,7 +150,11 @@ pub fn copy_all(source: &Path, destination: &Path) {
 pub fn loaded_tab(dir: &Path, ctx: &egui::Context) -> Tab {
     let mut tab = Tab::new(dir.to_path_buf(), SortSpec::default(), true, ctx);
     let deadline = Instant::now() + Duration::from_secs(60);
-    while !tab.poll() {
+    // `poll` also reports partial results of a slow listing, so wait for the
+    // load state to settle rather than for the first change.
+    tab.poll();
+    while *tab.state() == LoadState::Loading {
+        tab.poll();
         assert!(Instant::now() < deadline, "fixture listing did not load");
         std::thread::yield_now();
     }

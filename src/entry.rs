@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirEntry, Metadata};
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
@@ -313,6 +313,10 @@ fn format_attributes(mode: u32) -> String {
         .collect()
 }
 
+/// Scanned entries between checks of the clock while streaming a listing; reading
+/// the clock for every entry would cost more than the check is worth.
+const STREAM_CHECK_EVERY: usize = 64;
+
 /// List a directory, gathering metadata for every entry in parallel.
 ///
 /// On Windows the metadata arrives with the directory scan itself; on Linux each
@@ -331,14 +335,95 @@ fn format_attributes(mode: u32) -> String {
 /// Returns `FsError::Io` if the directory cannot be opened. Individual entries that
 /// vanish or cannot be read mid-scan are skipped.
 pub fn list_directory(dir: &Path) -> FsResult<Vec<FileEntry>> {
-    let dir_entries: Vec<DirEntry> = fs::read_dir(dir)
+    list_directory_streamed(dir, Duration::MAX, |_| {})
+}
+
+/// List a directory like [`list_directory`], handing over what has been read so far
+/// every `interval` so a slow folder (a network share, a huge folder on a spinning
+/// disk) can be shown while it loads. A folder read within `interval` produces no
+/// batches at all: everything comes back at the end, as from `list_directory`.
+///
+/// # Arguments
+///
+/// * `dir` - Directory to list.
+/// * `interval` - How long to read before handing over a batch.
+/// * `on_batch` - Receives each batch of entries, in arbitrary order.
+///
+/// # Returns
+///
+/// The entries not already handed to `on_batch`, in arbitrary order.
+///
+/// # Errors
+///
+/// Returns `FsError::Io` if the directory cannot be opened. Individual entries that
+/// vanish or cannot be read mid-scan are skipped.
+pub fn list_directory_streamed(
+    dir: &Path,
+    interval: Duration,
+    mut on_batch: impl FnMut(Vec<FileEntry>),
+) -> FsResult<Vec<FileEntry>> {
+    let mut scanned: Vec<DirEntry> = Vec::new();
+    let mut batch_started = Instant::now();
+    for dir_entry in fs::read_dir(dir)
         .map_err(FsError::io("read directory", dir))?
         .filter_map(Result::ok)
-        .collect();
-    Ok(dir_entries
+    {
+        scanned.push(dir_entry);
+        if scanned.len().is_multiple_of(STREAM_CHECK_EVERY) && batch_started.elapsed() >= interval {
+            on_batch(to_entries(std::mem::take(&mut scanned)));
+            batch_started = Instant::now();
+        }
+    }
+    Ok(to_entries(scanned))
+}
+
+/// The names of the visible sub-folders of `dir` (links to folders included), in
+/// no particular order.
+///
+/// Only what the directory scan itself reports is used (entry types, and on
+/// Windows the attributes), so files cost nothing beyond the scan: on Linux there
+/// is no `stat` call per file as a full listing needs.
+///
+/// # Arguments
+///
+/// * `dir` - Directory to scan.
+///
+/// # Errors
+///
+/// Returns `FsError::Io` if the directory cannot be opened.
+pub fn list_subfolders(dir: &Path) -> FsResult<Vec<OsString>> {
+    Ok(fs::read_dir(dir)
+        .map_err(FsError::io("read directory", dir))?
+        .filter_map(Result::ok)
+        .filter(|dir_entry| {
+            // Only a link needs the extra lookup, to see what it points at.
+            dir_entry.file_type().is_ok_and(|file_type| {
+                file_type.is_dir() || (file_type.is_symlink() && dir_entry.path().is_dir())
+            })
+        })
+        .filter(|dir_entry| !is_hidden(&dir_entry.file_name(), scan_metadata(dir_entry).as_ref()))
+        .map(|dir_entry| dir_entry.file_name())
+        .collect())
+}
+
+/// The metadata the directory scan already holds (Windows), for the hidden check.
+#[cfg(windows)]
+fn scan_metadata(dir_entry: &DirEntry) -> Option<Metadata> {
+    dir_entry.metadata().ok()
+}
+
+/// Unix decides hidden-ness by name alone, so no metadata (and no `stat`) is needed.
+#[cfg(not(windows))]
+fn scan_metadata(_dir_entry: &DirEntry) -> Option<Metadata> {
+    None
+}
+
+/// Turn scanned directory entries into listing entries, in parallel.
+fn to_entries(scanned: Vec<DirEntry>) -> Vec<FileEntry> {
+    scanned
         .into_par_iter()
         .map(|dir_entry| FileEntry::from_dir_entry(&dir_entry))
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -454,6 +539,31 @@ pub(crate) mod tests {
             "folder links still open as folders"
         );
         assert_eq!(find("broken_link").kind_text(), "Broken link");
+    }
+
+    #[test]
+    fn streaming_hands_over_every_entry_exactly_once() {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let count = STREAM_CHECK_EVERY * 3;
+        for index in 0..count {
+            fs::write(temp.path().join(format!("{index}.txt")), b"").expect("write file");
+        }
+        let mut batches = Vec::new();
+        // A zero interval hands over a batch at every clock check.
+        let rest = list_directory_streamed(temp.path(), Duration::ZERO, |batch| {
+            batches.push(batch);
+        })
+        .expect("list");
+        assert_eq!(batches.len(), 3);
+        let mut names: Vec<String> = batches
+            .into_iter()
+            .flatten()
+            .chain(rest)
+            .map(|entry| entry.name().to_owned())
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count);
     }
 
     #[test]
