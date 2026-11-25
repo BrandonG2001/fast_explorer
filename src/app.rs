@@ -13,7 +13,7 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use crate::clipboard::FileClipboard;
 use crate::command::{Command, consume_shortcut};
 use crate::dialog::{Dialog, DialogOutcome};
-use crate::dnd::{self, DropRequest};
+use crate::dnd::{self, DropRequest, TabMove};
 use crate::lister::{ListerOutput, ListerStyle, show_lister};
 use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
 use crate::pane::{Pane, SelectMode, Tab};
@@ -427,6 +427,22 @@ impl ExplorerApp {
             let title = format!("{} - Fast Explorer", path.display());
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
             self.title_path = Some(path.to_path_buf());
+        }
+    }
+
+    /// Reorder a tab, or move it to the other lister (which then becomes active).
+    fn move_tab(&mut self, tab_move: TabMove) {
+        let TabMove {
+            from,
+            to_pane,
+            to_index,
+        } = tab_move;
+        if from.pane == to_pane {
+            return self.panes[to_pane].move_tab(from.index, to_index);
+        }
+        if let Some(tab) = self.panes[from.pane].take_tab(from.index) {
+            self.panes[to_pane].insert_tab(to_index, tab);
+            self.settings.active_pane = to_pane;
         }
     }
 
@@ -910,6 +926,9 @@ impl eframe::App for ExplorerApp {
             }
             if let Some(request) = output.drop {
                 self.drop_items(&request, &ctx);
+            }
+            if let Some(tab_move) = output.tab_move {
+                self.move_tab(tab_move);
             }
             if let Some(columns) = output.columns {
                 self.settings.columns = columns;

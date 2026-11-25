@@ -639,6 +639,47 @@ impl Pane {
         }
     }
 
+    /// Move tab `from` so it sits before the tab now at `to` (or last, if `to` is the
+    /// tab count), and activate it.
+    ///
+    /// # Arguments
+    ///
+    /// * `from` - Index of the tab to move.
+    /// * `to` - Insertion position, counted before the move.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        // Removing `from` shifts every later position one place left.
+        let to = if to > from { to - 1 } else { to };
+        self.insert_tab(to, tab);
+    }
+
+    /// Remove tab `index` to move it elsewhere; the last tab is never given away.
+    ///
+    /// # Returns
+    ///
+    /// The tab, or `None` if it is the only one (or `index` is out of range).
+    pub fn take_tab(&mut self, index: usize) -> Option<Tab> {
+        if self.tabs.len() < 2 || index >= self.tabs.len() {
+            return None;
+        }
+        let tab = self.tabs.remove(index);
+        if self.active >= self.tabs.len() || self.active > index {
+            self.active = self.active.saturating_sub(1);
+        }
+        Some(tab)
+    }
+
+    /// Insert `tab` at position `index` (clamped) and activate it.
+    pub fn insert_tab(&mut self, index: usize, tab: Tab) {
+        let index = index.min(self.tabs.len());
+        self.tabs.insert(index, tab);
+        self.active = index;
+        self.path_edit = None;
+    }
+
     /// Cycle to the next tab, wrapping around.
     pub fn next_tab(&mut self) {
         self.set_active((self.active + 1) % self.tabs.len());
@@ -852,6 +893,25 @@ mod tests {
 
         let pane = Pane::new(&[gone], 0, true, &ctx);
         assert_eq!(pane.tab().path(), temp.path().join("sub"));
+    }
+
+    #[test]
+    fn tabs_move_within_and_between_panes() {
+        let (temp, _tab, ctx) = fixture();
+        let paths = [temp.path().to_path_buf(), temp.path().join("sub")];
+        let mut pane = Pane::new(&paths, 0, true, &ctx);
+        pane.move_tab(0, 2);
+        assert_eq!(pane.tabs()[1].path(), temp.path());
+        assert_eq!(pane.active_index(), 1, "the moved tab is activated");
+
+        let moved = pane.take_tab(0).expect("two tabs, one can go");
+        assert_eq!(moved.path(), temp.path().join("sub"));
+        assert!(pane.take_tab(0).is_none(), "the last tab stays");
+
+        let mut other = Pane::new(&[temp.path().to_path_buf()], 0, true, &ctx);
+        other.insert_tab(0, moved);
+        assert_eq!(other.tabs().len(), 2);
+        assert_eq!(other.tab().path(), temp.path().join("sub"));
     }
 
     #[test]

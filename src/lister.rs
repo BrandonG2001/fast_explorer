@@ -7,7 +7,7 @@ use egui::{Align, Color32, Key, Layout, RichText, Sense, Stroke, TextEdit, Ui, v
 use egui_extras::{Column, TableBuilder};
 
 use crate::command::Command;
-use crate::dnd::{self, DraggedItems, DropRequest, DropState};
+use crate::dnd::{self, DraggedItems, DraggedTab, DropRequest, DropState, TabMove};
 use crate::entry::{FileEntry, LinkKind};
 use crate::format::{format_size, path_label};
 use crate::pane::{InlineRename, LoadState, Pane, SelectMode, Tab};
@@ -30,6 +30,8 @@ pub struct ListerOutput {
     pub rename: Option<(std::ffi::OsString, String)>,
     /// A new column layout chosen from the header menu.
     pub columns: Option<Vec<SortColumn>>,
+    /// A tab dropped onto this lister's tab strip.
+    pub tab_move: Option<TabMove>,
 }
 
 /// Colours, flags and layout the lister needs from the app.
@@ -86,6 +88,7 @@ pub fn show_lister(
         rect: ui.max_rect(),
         rename: None,
         columns: None,
+        tab_move: None,
     };
     // Registered before the content, so rows and buttons drawn later sit on top of it:
     // it only receives clicks on empty space, and accepts drops into this folder.
@@ -117,7 +120,7 @@ pub fn show_lister(
         .show(ui, |ui| {
             // `push_id` scopes every widget id below, so both listers can share code.
             ui.push_id(pane_index, |ui| {
-                tab_strip(ui, pane, &mut output);
+                tab_strip(ui, pane, pane_index, &mut output);
                 nav_bar(ui, pane, &mut output);
                 filter_bar(ui, pane);
                 // Lay out the status line from the bottom first, then give the table
@@ -145,14 +148,23 @@ pub fn show_lister(
 }
 
 /// Tabs: click to activate, middle-click or context menu to close, "+" for a new tab.
-fn tab_strip(ui: &mut Ui, pane: &mut Pane, output: &mut ListerOutput) {
+fn tab_strip(ui: &mut Ui, pane: &mut Pane, pane_index: usize, output: &mut ListerOutput) {
     ui.horizontal_wrapped(|ui| {
         // Record clicks while iterating (which borrows `pane`), then apply them after.
         let (mut activate, mut close) = (None, None);
         for (index, tab) in pane.tabs().iter().enumerate() {
+            let button = egui::Button::selectable(index == pane.active_index(), tab.title())
+                .sense(Sense::click_and_drag());
             let response = ui
-                .selectable_label(index == pane.active_index(), tab.title())
+                .add(button)
                 .on_hover_text(tab.path().display().to_string());
+            response.dnd_set_drag_payload(DraggedTab {
+                pane: pane_index,
+                index,
+            });
+            if let Some(tab_move) = tab_drop_target(&response, pane_index, index) {
+                output.tab_move = Some(tab_move);
+            }
             if response.clicked() {
                 activate = Some(index);
             }
@@ -172,14 +184,44 @@ fn tab_strip(ui: &mut Ui, pane: &mut Pane, output: &mut ListerOutput) {
         if let Some(index) = close {
             pane.close_tab(index);
         }
-        if ui
-            .small_button("+")
-            .on_hover_text("New tab (Ctrl+T)")
-            .clicked()
-        {
+        let plus = ui.small_button("+").on_hover_text("New tab (Ctrl+T)");
+        if plus.clicked() {
             output.command = Some(Command::NewTab);
         }
+        // Dropping on "+" puts the tab at the end of this strip.
+        if let Some(tab_move) = tab_drop_target(&plus, pane_index, pane.tabs().len()) {
+            output.tab_move = Some(tab_move);
+        }
     });
+}
+
+/// Treat `response` (a tab, or the "+" button) as a place to drop a dragged tab:
+/// draw an insertion line on its left edge while hovered, return the move on release.
+///
+/// # Arguments
+///
+/// * `response` - The tab strip widget under the pointer.
+/// * `pane` - The lister this strip belongs to.
+/// * `index` - The position a dropped tab takes (it goes before this widget).
+fn tab_drop_target(response: &egui::Response, pane: usize, index: usize) -> Option<TabMove> {
+    let dragged = *response.dnd_hover_payload::<DraggedTab>()?;
+    // Dropping a tab on itself, or just after itself, would not move it.
+    if dragged.pane == pane && (dragged.index == index || dragged.index + 1 == index) {
+        return None;
+    }
+    let color = response.ctx.global_style().visuals.selection.bg_fill;
+    let rect = response.rect;
+    response.ctx.layer_painter(response.layer_id).vline(
+        rect.left() - 2.0,
+        rect.y_range(),
+        Stroke::new(3.0, color),
+    );
+    let from = *response.dnd_release_payload::<DraggedTab>()?;
+    Some(TabMove {
+        from,
+        to_pane: pane,
+        to_index: index,
+    })
 }
 
 /// Back / forward / up buttons and the path bar.

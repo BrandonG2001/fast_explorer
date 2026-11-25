@@ -34,6 +34,7 @@ All notable changes to this project are documented here. The format follows
 - Configurable columns: right-click a column header to show or hide columns or move
   them left or right; new Created and Attributes columns (Windows attribute letters,
   Unix permissions), both sortable. The layout is saved and shared by both listers.
+- Drag tabs to reorder them, or onto the other lister's tab strip to move them there.
 
 ### Changed
 

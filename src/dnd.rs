@@ -53,6 +53,26 @@ impl DraggedItems {
     }
 }
 
+/// A lister tab being dragged (the drag-and-drop payload for tabs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DraggedTab {
+    /// The lister the tab belongs to.
+    pub pane: usize,
+    /// Its position in that lister's tab strip.
+    pub index: usize,
+}
+
+/// A tab dropped onto a tab strip: move it there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabMove {
+    /// Where the tab came from.
+    pub from: DraggedTab,
+    /// The lister it was dropped on.
+    pub to_pane: usize,
+    /// The position it should take there (it is inserted before this tab).
+    pub to_index: usize,
+}
+
 /// A completed drop for the app to carry out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropRequest {

@@ -7,7 +7,8 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
 ## Features
 
 - **Dual listers** side by side with a draggable splitter (or a single lister).
-- **Tabs** in each lister, with back/forward history per tab.
+- **Tabs** in each lister, with back/forward history per tab; drag tabs to reorder
+  them or move them to the other lister.
 - **Breadcrumb path bar**: click a segment to jump there, or click the empty space
   after it (Ctrl+L) to type a path.
 - **Drag and drop** between listers, folders and the sidebar (Ctrl copies, Shift
