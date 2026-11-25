@@ -1,6 +1,6 @@
 //! The application: owns all state and wires the UI pieces together.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -13,7 +13,7 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use crate::command::{Command, consume_shortcut};
 use crate::dialog::{Dialog, DialogOutcome};
 use crate::lister::{ListerOutput, ListerStyle, show_lister};
-use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind};
+use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
 use crate::pane::{Pane, SelectMode, Tab};
 use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings};
 use crate::sidebar::{Sidebar, SidebarAction};
@@ -25,6 +25,8 @@ const PAGE_ROWS: isize = 20;
 const TYPE_AHEAD_RESET_SECS: f64 = 1.0;
 /// Narrowest a lister may be made by dragging the splitter, in points.
 const MIN_LISTER_WIDTH: f32 = 260.0;
+/// Moves and renames remembered for undo; the oldest are dropped beyond this.
+const MAX_UNDO: usize = 50;
 /// Repaint interval while background operations report progress.
 const PROGRESS_REPAINT: Duration = Duration::from_millis(100);
 
@@ -49,6 +51,8 @@ pub struct ExplorerApp {
     sidebar: Sidebar,
     dialog: Option<Dialog>,
     operations: Vec<OpHandle>,
+    /// Completed moves and renames, newest last.
+    undo: VecDeque<UndoEntry>,
     size_sender: Sender<(PathBuf, u64)>,
     size_receiver: Receiver<(PathBuf, u64)>,
     status: Option<Status>,
@@ -85,6 +89,7 @@ impl ExplorerApp {
             settings,
             dialog: None,
             operations: Vec::new(),
+            undo: VecDeque::new(),
             size_sender,
             size_receiver,
             status: None,
@@ -229,6 +234,13 @@ impl ExplorerApp {
                     self.settings.favorites.push(path);
                 }
             }
+            Command::Undo => match self.undo.pop_back() {
+                Some(entry) => {
+                    self.set_status(format!("Undoing {}", entry.label()), false);
+                    self.spawn_operation(entry.into_operation(), ctx);
+                }
+                None => self.set_status("Nothing to undo", false),
+            },
             Command::CopyPath => {
                 let paths: Vec<String> = self
                     .targets()
@@ -343,15 +355,61 @@ impl ExplorerApp {
             label,
             errors,
             cancelled,
+            skipped,
+            undo,
         } = report;
+        if let Some(entry) = undo {
+            self.remember_undo(entry);
+        }
+        let skipped = if skipped > 0 {
+            format!(", {skipped} skipped")
+        } else {
+            String::new()
+        };
         match (errors.first(), cancelled) {
-            (_, true) => self.set_status(format!("{label}: cancelled"), true),
+            (_, true) => self.set_status(format!("{label}: cancelled{skipped}"), true),
             (Some(first), false) => self.set_status(
-                format!("{label}: {} error(s), first: {first}", errors.len()),
+                format!(
+                    "{label}: {} error(s){skipped}, first: {first}",
+                    errors.len()
+                ),
                 true,
             ),
-            (None, false) => self.set_status(format!("{label}: done"), false),
+            (None, false) => self.set_status(format!("{label}: done{skipped}"), false),
         }
+    }
+
+    /// Remember a completed move or rename, dropping the oldest beyond [`MAX_UNDO`].
+    fn remember_undo(&mut self, entry: UndoEntry) {
+        if self.undo.len() == MAX_UNDO {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(entry);
+    }
+
+    /// Start a background operation that repaints the UI when it needs attention.
+    fn spawn_operation(&mut self, operation: Operation, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.operations
+            .push(OpHandle::spawn(operation, move || ctx.request_repaint()));
+    }
+
+    /// Open a conflict dialog for the first operation waiting on one, unless another
+    /// dialog is already showing (the worker simply waits).
+    fn open_pending_conflict(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        self.dialog = self.operations.iter().find_map(|handle| {
+            handle
+                .pending_conflict()
+                .map(|question| Dialog::conflict(handle.id(), question))
+        });
+    }
+
+    /// The running operation with id `op_id`, if it is still running.
+    fn operation(&self, op_id: u64) -> Option<&OpHandle> {
+        self.operations.iter().find(|handle| handle.id() == op_id)
     }
 
     /// Apply Ctrl+scroll (and pinch) zoom, and remember the zoom level.
@@ -438,7 +496,12 @@ impl ExplorerApp {
                     }
                 }
                 ui.separator();
-                for action in [Command::Refresh, Command::SwapPanes, Command::AddFavorite] {
+                for action in [
+                    Command::Undo,
+                    Command::Refresh,
+                    Command::SwapPanes,
+                    Command::AddFavorite,
+                ] {
                     if command_button(ui, action, None) {
                         command = Some(action);
                     }
@@ -481,10 +544,10 @@ impl ExplorerApp {
                     if ui.small_button("Cancel").clicked() {
                         handle.cancel();
                     }
+                    let (done, total) = handle.files();
                     ui.add(
                         egui::ProgressBar::new(handle.fraction())
-                            .text(handle.label())
-                            .show_percentage(),
+                            .text(format!("{}: {done} of {total}", handle.label())),
                     );
                 });
             }
@@ -552,7 +615,13 @@ impl ExplorerApp {
         };
         match dialog.show(ctx) {
             DialogOutcome::Pending => {}
-            DialogOutcome::Cancelled => self.dialog = None,
+            DialogOutcome::Cancelled => {
+                if let Some(Dialog::Conflict { op_id, .. }) = self.dialog.take()
+                    && let Some(handle) = self.operation(op_id)
+                {
+                    handle.cancel();
+                }
+            }
             DialogOutcome::Confirmed => {
                 if let Some(dialog) = self.dialog.take() {
                     self.apply_dialog(dialog, ctx);
@@ -562,8 +631,6 @@ impl ExplorerApp {
     }
 
     fn apply_dialog(&mut self, dialog: Dialog, ctx: &egui::Context) {
-        let notify_ctx = ctx.clone();
-        let notify = move || notify_ctx.request_repaint();
         match dialog {
             Dialog::Transfer {
                 kind,
@@ -583,18 +650,30 @@ impl ExplorerApp {
                     destination,
                     policy,
                 };
-                self.operations.push(OpHandle::spawn(operation, notify));
+                self.spawn_operation(operation, ctx);
             }
             Dialog::Delete { sources, permanent } => {
-                let operation = Operation::Delete { sources, permanent };
-                self.operations.push(OpHandle::spawn(operation, notify));
+                self.spawn_operation(Operation::Delete { sources, permanent }, ctx);
+            }
+            Dialog::Conflict {
+                op_id,
+                apply_to_all,
+                choice,
+                ..
+            } => {
+                if let (Some(handle), Some(choice)) = (self.operation(op_id), choice) {
+                    handle.answer(choice, apply_to_all);
+                }
             }
             Dialog::Rename {
                 dir,
                 original,
                 name,
             } => match ops::rename_item(&dir, &original, &name) {
-                Ok(_) => self.active_tab_mut().refresh_and_focus(name.trim(), ctx),
+                Ok(renamed) => {
+                    self.remember_undo(UndoEntry::rename(dir.join(&original), renamed));
+                    self.active_tab_mut().refresh_and_focus(name.trim(), ctx);
+                }
                 Err(error) => self.set_status(error.to_string(), true),
             },
             Dialog::NewFolder { dir, name } => match ops::create_folder(&dir, &name) {
@@ -633,6 +712,7 @@ impl eframe::App for ExplorerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_background(&ctx);
+        self.open_pending_conflict();
         self.handle_zoom(&ctx);
         // Listers own the keyboard unless a text box (filter, path, dialog) is being edited.
         if self.dialog.is_none() && !ctx.text_edit_focused() {

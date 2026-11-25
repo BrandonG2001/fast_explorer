@@ -1,6 +1,6 @@
 [package]
 name = "fast_explorer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A fast, dual-pane file explorer inspired by Directory Opus"
 license = "MIT"
@@ -17,6 +17,13 @@ open = "5.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1.0", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Not used directly: enables winit's client-side window decorations on Linux.
+# Wayland compositors such as GNOME draw no title bar for apps, so without this the
+# window has no frame and cannot be moved, resized or closed with the mouse.
+# (eframe would enable it by default, but its defaults are off to drop unused code.)
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [build-dependencies]
 winresource = "0.1"

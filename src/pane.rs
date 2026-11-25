@@ -508,7 +508,7 @@ impl Pane {
     pub fn new(paths: &[PathBuf], active: usize, show_hidden: bool, ctx: &egui::Context) -> Self {
         let mut tabs: Vec<Tab> = paths
             .iter()
-            .map(|path| Tab::new(path.clone(), SortSpec::default(), show_hidden, ctx))
+            .map(|path| Tab::new(nearest_folder(path), SortSpec::default(), show_hidden, ctx))
             .collect();
         if tabs.is_empty() {
             tabs.push(Tab::new(home_dir(), SortSpec::default(), show_hidden, ctx));
@@ -581,6 +581,24 @@ impl Pane {
     pub fn tab_paths(&self) -> Vec<PathBuf> {
         self.tabs.iter().map(|tab| tab.path.clone()).collect()
     }
+}
+
+/// The closest folder at or above `path` that still exists, else the home folder.
+///
+/// Used when restoring saved tabs, so a deleted or unplugged folder opens its
+/// nearest surviving parent instead of an error.
+///
+/// # Arguments
+///
+/// * `path` - The folder that was saved.
+///
+/// # Returns
+///
+/// `path` itself if it is a folder, otherwise its nearest existing ancestor.
+pub fn nearest_folder(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find(|ancestor| ancestor.is_dir())
+        .map_or_else(home_dir, Path::to_path_buf)
 }
 
 /// The user's home folder, falling back to the current directory.
@@ -734,6 +752,17 @@ mod tests {
         );
         wait_loaded(&mut tab);
         assert!(matches!(tab.state(), LoadState::Failed(_)));
+    }
+
+    #[test]
+    fn restored_tabs_fall_back_to_nearest_existing_folder() {
+        let (temp, _tab, ctx) = fixture();
+        let gone = temp.path().join("sub").join("deleted").join("deeper");
+        assert_eq!(nearest_folder(&gone), temp.path().join("sub"));
+        assert_eq!(nearest_folder(temp.path()), temp.path());
+
+        let pane = Pane::new(&[gone], 0, true, &ctx);
+        assert_eq!(pane.tab().path(), temp.path().join("sub"));
     }
 
     #[test]

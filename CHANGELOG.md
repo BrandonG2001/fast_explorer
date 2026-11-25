@@ -6,7 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-24
+
+### Fixed
+
+- Copying a symbolic link now recreates the link instead of copying what it points
+  to; links to folders no longer fail mid-copy. On Windows without Developer Mode,
+  a clear error explains why the link could not be created.
+- Deleting a link to a folder on Windows removes only the link.
+- A move that skips any file while merging into an existing folder now keeps the
+  source folder, instead of deleting it with the skipped files inside.
+- On Linux under Wayland (e.g. GNOME), the window had no title bar and could not be
+  moved, resized or closed with the mouse; the app now draws its own decorations.
+- Tabs restored from the last session whose folder no longer exists open the nearest
+  existing parent folder instead of an error.
+
 ### Added
+
+- Per-conflict prompt for copy and move: overwrite (or merge folders), skip or keep
+  both, with "apply to all remaining conflicts". "Ask for each" is the new default
+  policy; a policy saved by an earlier version is kept.
+- Undo (Ctrl+Z, also a toolbar button) for moves and renames, remembering the last
+  50. Undo never overwrites an item that has since taken the original's place.
+- Progress bars show files processed, e.g. "Copying 3 item(s): 120 of 1000".
+- Tests confirming paths longer than 260 characters work for listing, copy, folder
+  sizes and delete on Windows.
 
 - Criterion benchmark suite (`cargo bench`): directory listing, opening a folder,
   sorting 100k entries by each column, natural compare, quick filter, folder sizes

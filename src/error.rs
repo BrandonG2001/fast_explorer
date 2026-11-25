@@ -35,6 +35,10 @@ pub enum FsError {
     #[error("cannot copy or move '{0}' into itself")]
     IntoItself(PathBuf),
 
+    /// Windows refused to create a symbolic link without the needed privilege.
+    #[error("cannot create link '{0}': Windows needs Developer Mode or admin rights for links")]
+    SymlinkPrivilege(PathBuf),
+
     /// Moving items to the recycle bin / trash failed.
     #[error("move to trash failed: {0}")]
     Trash(#[from] trash::Error),

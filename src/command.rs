@@ -66,6 +66,8 @@ pub enum Command {
     AddFavorite,
     /// Copy the selected paths to the clipboard.
     CopyPath,
+    /// Reverse the last move or rename.
+    Undo,
 }
 
 impl Command {
@@ -101,6 +103,7 @@ impl Command {
             Self::FocusFilter => "Quick filter",
             Self::AddFavorite => "Add to favorites",
             Self::CopyPath => "Copy path",
+            Self::Undo => "Undo",
         }
     }
 
@@ -159,6 +162,7 @@ pub const SHORTCUTS: &[(KeyboardShortcut, Command)] = &[
     (key(CTRL, Key::F), Command::FocusFilter),
     (key(CTRL, Key::D), Command::AddFavorite),
     (key(CTRL_SHIFT, Key::C), Command::CopyPath),
+    (key(CTRL, Key::Z), Command::Undo),
 ];
 
 /// Consume the first shortcut pressed this frame and return its command.
