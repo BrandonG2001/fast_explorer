@@ -12,7 +12,8 @@
 //!
 //! Each budget leaves several times the headroom of the v0.1.0 measurements on a
 //! 14-core i5-13600K with NVMe SSD (shown beside each constant), so slower machines pass while
-//! a real regression fails.
+//! a real regression fails. A budget may allow more time on CI (detected through the `CI`
+//! variable that GitHub Actions sets), where shared 4-vCPU runners swing widely.
 
 mod support;
 
@@ -28,19 +29,50 @@ const RUN_COMMAND: &str =
 /// Timed runs per budget; the fastest is compared, which filters out OS noise.
 const RUNS: usize = 5;
 
-/// Opening a 20,000-file folder (measured 22 ms). Well under the ~100-200 ms at which
-/// navigation stops feeling instant.
-const OPEN_FOLDER_BUDGET: Duration = Duration::from_millis(150);
-/// Re-sorting 100,000 entries after a header click (measured 14 ms; 103 ms on a
-/// 4-vCPU GitHub Windows runner). Matches the open-folder budget: still feels instant.
-const SORT_BUDGET: Duration = Duration::from_millis(150);
+/// A time limit: the local one, and a looser one for shared CI runners.
+#[derive(Debug, Clone, Copy)]
+struct Budget {
+    local: Duration,
+    ci: Duration,
+}
+
+impl Budget {
+    /// The same limit everywhere.
+    const fn everywhere(limit: Duration) -> Self {
+        Self {
+            local: limit,
+            ci: limit,
+        }
+    }
+
+    /// The limit for where the tests are running now.
+    fn limit(self) -> Duration {
+        // GitHub Actions (like most CI services) sets `CI=true`.
+        if std::env::var_os("CI").is_some() {
+            self.ci
+        } else {
+            self.local
+        }
+    }
+}
+
+/// Opening a 20,000-file folder (measured 17 ms; ~44 ms on CI). Well under the
+/// ~100-200 ms at which navigation stops feeling instant.
+const OPEN_FOLDER_BUDGET: Budget = Budget::everywhere(Duration::from_millis(150));
+/// Re-sorting 100,000 entries after a header click (measured 12 ms). Locally it
+/// matches the open-folder budget. On GitHub's Windows runners the same code measured
+/// 63-158 ms, so CI allows 250 ms: a slow shared runner should not block a release.
+const SORT_BUDGET: Budget = Budget {
+    local: Duration::from_millis(150),
+    ci: Duration::from_millis(250),
+};
 /// One quick-filter keystroke over 20,000 entries (measured 0.4 ms): must fit in one
 /// 60 Hz frame so typing never stutters.
-const FILTER_BUDGET: Duration = Duration::from_millis(16);
-/// "Get sizes" over 100 folders holding 10,000 files (measured 1 ms; 26 ms in v0.1.0).
-const FOLDER_SIZES_BUDGET: Duration = Duration::from_millis(250);
-/// Copying 1,000 small files (measured 0.46 s; antivirus scanning adds variance).
-const COPY_BUDGET: Duration = Duration::from_secs(3);
+const FILTER_BUDGET: Budget = Budget::everywhere(Duration::from_millis(16));
+/// "Get sizes" over 100 folders holding 10,000 files (measured 2 ms; 26 ms in v0.1.0).
+const FOLDER_SIZES_BUDGET: Budget = Budget::everywhere(Duration::from_millis(250));
+/// Copying 1,000 small files (measured 0.42 s; antivirus scanning adds variance).
+const COPY_BUDGET: Budget = Budget::everywhere(Duration::from_secs(3));
 
 /// Run `work` [`RUNS`] times and return the fastest duration.
 fn best_of(mut work: impl FnMut()) -> Duration {
@@ -61,12 +93,13 @@ fn best_of_with<T>(mut setup: impl FnMut() -> T, mut work: impl FnMut(T)) -> Dur
 }
 
 /// Fail with a readable message when `measured` exceeds `budget`.
-fn assert_within(what: &str, measured: Duration, budget: Duration) {
+fn assert_within(what: &str, measured: Duration, budget: Budget) {
     // `cfg!` is a compile-time constant; a runtime `if` keeps debug builds compiling
     // while refusing to judge their (meaningless) timings.
     if cfg!(debug_assertions) {
         panic!("performance budgets need an optimized build: {RUN_COMMAND}");
     }
+    let budget = budget.limit();
     // Printed (visible with `--nocapture`) so CI logs record every platform's timings.
     eprintln!("{what}: {measured:?} (budget {budget:?})");
     assert!(

@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The sort performance budget allows 250 ms on CI (still 150 ms locally): GitHub's
+  shared Windows runners measured identical code at 63-158 ms, which could block a
+  release on runner noise alone.
+
 ## [0.3.0] - 2026-11-24
 
 ### Added
