@@ -1258,10 +1258,13 @@ impl eframe::App for ExplorerApp {
                 .resizable(true)
                 .default_size(default_size)
                 .show(ui, |ui| {
-                    self.preview.show(ui, cursor);
                     // Keep the panel's size even when the preview is a single line
-                    // ("Nothing selected"), instead of shrinking to fit it.
-                    ui.allocate_space(ui.available_size());
+                    // ("Nothing selected"), instead of shrinking to fit it. This must be
+                    // a minimum set before the content: allocating the leftover space
+                    // after it adds an item-spacing gap whenever the content already
+                    // fills the panel, and the panel then grows by that gap every frame.
+                    ui.set_min_size(ui.available_size());
+                    self.preview.show(ui, cursor);
                 });
         }
         let outputs = egui::CentralPanel::default()

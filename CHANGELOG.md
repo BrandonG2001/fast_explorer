@@ -47,6 +47,8 @@ All notable changes to this project are documented here. The format follows
 - An empty search query no longer lists every file (with Everything) or nothing
   (built-in): it simply does not search.
 - The preview pane no longer shrinks to one line when nothing is selected.
+- The preview pane at the bottom no longer creeps up to the top of the window while
+  showing a file: it grew by a few pixels on every repaint.
 - The toolbar's theme selector had no accessible name (screen readers announced an
   unnamed combo box); it is now labelled "Theme".
 

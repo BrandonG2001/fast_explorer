@@ -15,7 +15,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{Queryable, by};
 use fast_explorer::app::ExplorerApp;
 use fast_explorer::command::Command;
-use fast_explorer::settings::{Settings, Split};
+use fast_explorer::settings::{PreviewPlace, Settings, Split};
 use tempfile::TempDir;
 
 /// How long to wait for background work (directory loads, file operations).
@@ -310,4 +310,39 @@ fn toolbar_buttons_can_be_added() {
         Some(&Command::BatchRename)
     );
     wait_for(&mut harness, "Ctrl+Shift+R Batch rename");
+}
+
+#[test]
+fn preview_pane_keeps_its_size_while_showing_a_file() {
+    for place in [PreviewPlace::Bottom, PreviewPlace::Right] {
+        let temp = fixture();
+        let settings = Settings {
+            tabs: [
+                vec![temp.path().to_path_buf()],
+                vec![temp.path().to_path_buf()],
+            ],
+            dual_pane: false,
+            show_sidebar: false,
+            show_preview: true,
+            preview_place: place,
+            ..Settings::default()
+        };
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1200.0, 700.0))
+            .build_eframe(move |creation| ExplorerApp::with_settings(creation, settings));
+        wait_for(&mut harness, "a.txt");
+        // Folders sort first, so the cursor starts on "sub"; move it to a.txt, whose
+        // text ("hello") is then previewed.
+        press(&mut harness, Key::ArrowDown);
+        wait_for(&mut harness, "hello");
+        harness.run_steps(4);
+        let settled = harness.get_by_label("hello").rect();
+        // Every repaint used to grow the panel by one item spacing.
+        harness.run_steps(60);
+        assert_eq!(
+            harness.get_by_label("hello").rect(),
+            settled,
+            "{place:?} panel moved"
+        );
+    }
 }
