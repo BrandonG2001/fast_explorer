@@ -6,7 +6,7 @@ description = "A fast, dual-pane file explorer inspired by Directory Opus"
 license = "MIT"
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
 egui = "0.37"
 egui_extras = "0.37"
 rayon = "1.12"

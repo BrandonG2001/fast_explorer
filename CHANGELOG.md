@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The clipboard never worked: "Copy path" (Ctrl+Shift+C) did nothing, and text could
+  not be copied or pasted in the path bar, filter or dialogs. eframe's `clipboard`
+  feature had been left off along with its other defaults.
+
 ## [0.2.0] - 2026-11-24
 
 ### Fixed
