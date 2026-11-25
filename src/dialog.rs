@@ -1,6 +1,5 @@
-//! Modal dialogs: copy/move, conflicts, delete confirmation, rename, new folder and help.
+//! Modal dialogs: copy/move, conflicts, delete confirmation, new folder and help.
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -33,15 +32,6 @@ pub enum Dialog {
         sources: Vec<PathBuf>,
         /// Skip the trash.
         permanent: bool,
-    },
-    /// Rename one item.
-    Rename {
-        /// Folder containing the item.
-        dir: PathBuf,
-        /// Current OS file name.
-        original: OsString,
-        /// Edited new name.
-        name: String,
     },
     /// Create a folder.
     NewFolder {
@@ -112,7 +102,6 @@ impl Dialog {
             Self::Delete {
                 permanent: false, ..
             } => "Delete".to_owned(),
-            Self::Rename { .. } => "Rename".to_owned(),
             Self::NewFolder { .. } => "New folder".to_owned(),
             Self::Conflict { merge: true, .. } => "Folder already exists".to_owned(),
             Self::Conflict { merge: false, .. } => "File already exists".to_owned(),
@@ -208,10 +197,6 @@ impl Dialog {
                 };
                 ui.label(text);
                 list_names(ui, sources);
-            }
-            Self::Rename { original, name, .. } => {
-                ui.label(format!("Rename '{}' to:", original.to_string_lossy()));
-                focused_text_edit(ui, name);
             }
             Self::NewFolder { name, .. } => {
                 ui.label("Folder name:");

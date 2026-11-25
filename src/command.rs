@@ -76,6 +76,8 @@ pub enum Command {
     ClipboardCut,
     /// Copy or move the clipboard's files into the current folder.
     ClipboardPaste,
+    /// Clear the quick filter.
+    ClearFilter,
 }
 
 impl Command {
@@ -116,6 +118,7 @@ impl Command {
             Self::ClipboardCopy => "Copy to clipboard",
             Self::ClipboardCut => "Cut to clipboard",
             Self::ClipboardPaste => "Paste",
+            Self::ClearFilter => "Clear filter",
         }
     }
 
@@ -179,6 +182,7 @@ pub const SHORTCUTS: &[(KeyboardShortcut, Command)] = &[
     (key(CTRL, Key::C), Command::ClipboardCopy),
     (key(CTRL, Key::X), Command::ClipboardCut),
     (key(CTRL, Key::V), Command::ClipboardPaste),
+    (key(NONE, Key::Escape), Command::ClearFilter),
 ];
 
 /// Consume the first shortcut pressed this frame and return its command.

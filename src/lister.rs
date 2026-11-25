@@ -8,9 +8,9 @@ use egui_extras::{Column, TableBuilder};
 
 use crate::command::Command;
 use crate::dnd::{self, DraggedItems, DropRequest, DropState};
-use crate::entry::FileEntry;
+use crate::entry::{FileEntry, LinkKind};
 use crate::format::{format_size, path_label};
-use crate::pane::{LoadState, Pane, SelectMode, Tab};
+use crate::pane::{InlineRename, LoadState, Pane, SelectMode, Tab};
 use crate::sort::SortColumn;
 
 /// What happened in a lister this frame that the app must handle.
@@ -26,6 +26,8 @@ pub struct ListerOutput {
     pub drop: Option<DropRequest>,
     /// The area the lister occupies, to route files dropped from other programs.
     pub rect: egui::Rect,
+    /// An in-place rename the user confirmed: (original name, new name).
+    pub rename: Option<(std::ffi::OsString, String)>,
 }
 
 /// Colours and flags the lister needs from the app.
@@ -70,13 +72,33 @@ pub fn show_lister(
         error: None,
         drop: None,
         rect: ui.max_rect(),
+        rename: None,
     };
+    // Registered before the content, so rows and buttons drawn later sit on top of it:
+    // it only receives clicks on empty space, and accepts drops into this folder.
+    let background = ui.interact(
+        ui.max_rect(),
+        ui.scope_id().with(("lister_background", pane_index)),
+        Sense::click(),
+    );
+    background.context_menu(|ui| {
+        for command in [
+            Command::NewFolder,
+            Command::ClipboardPaste,
+            Command::SelectAll,
+            Command::Refresh,
+        ] {
+            if menu_button(ui, command) {
+                output.command = Some(command);
+            }
+        }
+    });
     let stroke = if style.is_active {
         Stroke::new(2.0, ui.visuals().selection.bg_fill)
     } else {
         Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
     };
-    let frame = egui::Frame::group(ui.style())
+    egui::Frame::group(ui.style())
         .stroke(stroke)
         .inner_margin(4.0)
         .show(ui, |ui| {
@@ -100,13 +122,11 @@ pub fn show_lister(
             });
         });
     // The whole lister accepts drops into its current folder, unless a folder row
-    // inside it already took (or is highlighting) the drop.
-    if output.drop.is_none() {
-        let id = ui.scope_id().with(("lister_drop", pane_index));
-        let response = ui.interact(frame.response.rect, id, Sense::hover());
-        if let DropState::Dropped(request) = dnd::drop_target(&response, pane.tab().path(), true) {
-            output.drop = Some(request);
-        }
+    // inside it already took the drop.
+    if output.drop.is_none()
+        && let DropState::Dropped(request) = dnd::drop_target(&background, pane.tab().path(), true)
+    {
+        output.drop = Some(request);
     }
     output
 }
@@ -242,6 +262,9 @@ fn filter_bar(ui: &mut Ui, pane: &mut Pane) {
     if response.changed() {
         tab.rebuild_view();
     }
+    if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
+        tab.clear_filter();
+    }
 }
 
 /// Paint a small folder or file glyph at the start of a name cell.
@@ -266,6 +289,26 @@ fn paint_icon(ui: &mut Ui, entry: &FileEntry, folder_color: Color32) {
             1.0,
             Stroke::new(1.0, ui.visuals().weak_text_color()),
             egui::StrokeKind::Inside,
+        );
+    }
+    if entry.link() != LinkKind::NotLink {
+        // A small arrow in the corner marks a shortcut / symbolic link.
+        let corner = rect.left_bottom() + vec2(size * 0.05, -size * 0.05);
+        let stroke = Stroke::new(1.5, ui.visuals().strong_text_color());
+        painter.line_segment([corner, corner + vec2(size * 0.4, -size * 0.4)], stroke);
+        painter.line_segment(
+            [
+                corner + vec2(size * 0.4, -size * 0.4),
+                corner + vec2(size * 0.15, -size * 0.4),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                corner + vec2(size * 0.4, -size * 0.4),
+                corner + vec2(size * 0.4, -size * 0.15),
+            ],
+            stroke,
         );
     }
 }
@@ -312,7 +355,11 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
     let mut clicked: Option<(usize, SelectMode)> = None;
     let mut new_sort = None;
     let cursor_painter = ui.painter().clone();
-    let file_color = ui.visuals().text_color();
+    // The "strong" text colour reads better than egui's default grey in dark themes.
+    let file_color = ui.visuals().strong_text_color();
+    let error_color = ui.visuals().error_fg_color;
+    let mut renaming = tab.take_rename();
+    let mut rename_finished = false;
     let cursor_stroke = Stroke::new(1.0, file_color);
     // Joining folder paths for every row is only worth it while something is dragged.
     let dragging = DraggedItems::is_being_dragged(ui.ctx());
@@ -366,9 +413,22 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
                 } else {
                     text_color
                 };
+                let text_color = if entry.link() == LinkKind::Broken {
+                    error_color
+                } else {
+                    text_color
+                };
                 row.col(|ui| {
                     paint_icon(ui, entry, style.folder_color);
-                    cell_text(ui, entry.name(), text_color);
+                    match renaming.as_mut() {
+                        Some(rename) if rename.original == entry.os_name() => {
+                            if let Some(name) = rename_box(ui, rename) {
+                                rename_finished = true;
+                                output.rename = name.map(|name| (rename.original.clone(), name));
+                            }
+                        }
+                        _ => name_text(ui, entry, text_color),
+                    }
                 });
                 row.col(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -425,12 +485,86 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
             });
         });
 
+    // Keep the rename going unless it just finished (confirmed or cancelled).
+    if let Some(rename) = renaming.filter(|_| !rename_finished) {
+        tab.put_rename(rename);
+    }
     if let Some((entry_index, mode)) = clicked {
         tab.select(entry_index, mode);
     }
     if let Some(sort) = new_sort {
         tab.set_sort(sort);
     }
+}
+
+/// The name cell: italic for links, so they stand out from ordinary entries.
+fn name_text(ui: &mut Ui, entry: &FileEntry, color: Color32) {
+    let text = RichText::new(entry.name()).color(color);
+    let text = if entry.link() == LinkKind::NotLink {
+        text
+    } else {
+        text.italics()
+    };
+    ui.add(egui::Label::new(text).selectable(false).truncate());
+}
+
+/// The in-place rename box. On the first frame it takes focus and selects the name
+/// without its extension, as Explorer does, so typing replaces just the name.
+///
+/// # Returns
+///
+/// `None` while editing; `Some(Some(name))` when confirmed (Enter or clicking
+/// elsewhere); `Some(None)` when cancelled with Escape.
+fn rename_box(ui: &mut Ui, rename: &mut InlineRename) -> Option<Option<String>> {
+    let id = ui.scope_id().with("inline_rename");
+    let output = TextEdit::singleline(&mut rename.text)
+        .id(id)
+        .desired_width(f32::INFINITY)
+        .show(ui);
+    if rename.needs_focus {
+        rename.needs_focus = false;
+        output.response.request_focus();
+        let stem = stem_chars(&rename.text);
+        let mut state = output.state;
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(stem),
+            )));
+        state.store(ui.ctx(), id);
+    }
+    if !output.response.lost_focus() {
+        return None;
+    }
+    if ui.input(|input| input.key_pressed(Key::Escape)) {
+        return Some(None);
+    }
+    Some(Some(rename.text.clone()))
+}
+
+/// Characters to pre-select when renaming: the name without its extension
+/// (all of it for names like ".gitignore" or names without a dot).
+fn stem_chars(name: &str) -> usize {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => name[..dot].chars().count(),
+        _ => name.chars().count(),
+    }
+}
+
+/// A menu entry labelled with a command and its shortcut; `true` when clicked.
+fn menu_button(ui: &mut Ui, command: Command) -> bool {
+    let shortcut = command
+        .shortcut()
+        .map(|shortcut| ui.ctx().format_shortcut(&shortcut))
+        .unwrap_or_default();
+    let clicked = ui
+        .add(egui::Button::new(command.label()).shortcut_text(shortcut))
+        .clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
 }
 
 /// A single-line, non-interactive, truncated text cell.
@@ -461,21 +595,9 @@ fn context_menu(ui: &mut Ui, is_dir: bool) -> Option<Command> {
     if is_dir {
         commands.push(Command::CalcSizes);
     }
-    let mut chosen = None;
-    for command in commands {
-        let shortcut = command
-            .shortcut()
-            .map(|shortcut| ui.ctx().format_shortcut(&shortcut))
-            .unwrap_or_default();
-        if ui
-            .add(egui::Button::new(command.label()).shortcut_text(shortcut))
-            .clicked()
-        {
-            chosen = Some(command);
-            ui.close();
-        }
-    }
-    chosen
+    commands
+        .into_iter()
+        .find(|&command| menu_button(ui, command))
 }
 
 /// "N items | M selected (size)" plus loading state.
@@ -494,6 +616,22 @@ fn status_line(ui: &mut Ui, tab: &Tab) {
         if has_files || stats.selected_bytes > 0 {
             text.push_str(&format!(" ({})", format_size(stats.selected_bytes)));
         }
+        if let Some(free) = tab.free_space() {
+            text.push_str(&format!("  |  {} free", format_size(free)));
+        }
         ui.label(text);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_preselects_the_name_without_extension() {
+        assert_eq!(stem_chars("report.final.pdf"), "report.final".len());
+        assert_eq!(stem_chars("Makefile"), "Makefile".len());
+        assert_eq!(stem_chars(".gitignore"), ".gitignore".len());
+        assert_eq!(stem_chars("ünï.txt"), 3, "counts characters, not bytes");
+    }
 }

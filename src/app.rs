@@ -57,6 +57,10 @@ pub struct ExplorerApp {
     watcher: FolderWatcher,
     preview: Preview,
     clipboard: FileClipboard,
+    /// The folder last shown in the window title.
+    title_path: Option<PathBuf>,
+    /// Whether a text box had keyboard focus at the end of the last frame.
+    text_was_focused: bool,
     dialog: Option<Dialog>,
     operations: Vec<OpHandle>,
     /// Completed moves and renames, newest last.
@@ -95,6 +99,8 @@ impl ExplorerApp {
             sidebar: Sidebar::new(ctx),
             preview: Preview::new(ctx),
             clipboard: FileClipboard::new(),
+            title_path: None,
+            text_was_focused: false,
             watcher: {
                 let ctx = ctx.clone();
                 FolderWatcher::new(move || ctx.request_repaint())
@@ -175,15 +181,9 @@ impl ExplorerApp {
             Command::Refresh => self.refresh_all(ctx),
             Command::Copy => self.begin_transfer(TransferKind::Copy),
             Command::Move => self.begin_transfer(TransferKind::Move),
-            Command::Rename => {
-                let tab = self.active_tab();
-                if let Some(entry) = tab.cursor_entry() {
-                    self.dialog = Some(Dialog::Rename {
-                        dir: tab.path().to_path_buf(),
-                        original: entry.os_name().to_os_string(),
-                        name: entry.name().to_owned(),
-                    });
-                }
+            Command::Rename => self.active_tab_mut().start_rename(),
+            Command::ClearFilter => {
+                self.active_tab_mut().clear_filter();
             }
             Command::NewFolder => {
                 self.dialog = Some(Dialog::NewFolder {
@@ -391,6 +391,39 @@ impl ExplorerApp {
             self.report_operation(report);
         }
         self.refresh_all(ctx);
+    }
+
+    /// Apply an in-place rename in lister `pane`, remembering it for undo.
+    fn finish_rename(
+        &mut self,
+        pane: usize,
+        original: &std::ffi::OsStr,
+        name: &str,
+        ctx: &egui::Context,
+    ) {
+        if original == name.trim() {
+            return;
+        }
+        let dir = self.panes[pane].tab().path().to_path_buf();
+        match ops::rename_item(&dir, original, name) {
+            Ok(renamed) => {
+                self.remember_undo(UndoEntry::rename(dir.join(original), renamed));
+                self.panes[pane]
+                    .tab_mut()
+                    .refresh_and_focus(name.trim(), ctx);
+            }
+            Err(error) => self.set_status(error.to_string(), true),
+        }
+    }
+
+    /// Show the active folder in the window title (only when it changes).
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let path = self.active_tab().path();
+        if self.title_path.as_deref() != Some(path) {
+            let title = format!("{} - Fast Explorer", path.display());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+            self.title_path = Some(path.to_path_buf());
+        }
     }
 
     /// Copy or move items dragged within the app (see [`dnd::drop_kind`]).
@@ -771,17 +804,6 @@ impl ExplorerApp {
                     handle.answer(choice, apply_to_all);
                 }
             }
-            Dialog::Rename {
-                dir,
-                original,
-                name,
-            } => match ops::rename_item(&dir, &original, &name) {
-                Ok(renamed) => {
-                    self.remember_undo(UndoEntry::rename(dir.join(&original), renamed));
-                    self.active_tab_mut().refresh_and_focus(name.trim(), ctx);
-                }
-                Err(error) => self.set_status(error.to_string(), true),
-            },
             Dialog::NewFolder { dir, name } => match ops::create_folder(&dir, &name) {
                 Ok(_) => self.active_tab_mut().refresh_and_focus(name.trim(), ctx),
                 Err(error) => self.set_status(error.to_string(), true),
@@ -818,14 +840,19 @@ impl eframe::App for ExplorerApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_background(&ctx);
+        self.update_title(&ctx);
         self.open_pending_conflict();
         self.handle_zoom(&ctx);
         // Text boxes still get Ctrl+X/C/V for text (the app receives those keys itself).
         if ctx.text_edit_focused() {
             self.clipboard.forward_text_shortcuts(&ctx);
         }
-        // Listers own the keyboard unless a text box (filter, path, dialog) is being edited.
-        if self.dialog.is_none() && !ctx.text_edit_focused() {
+        // Listers own the keyboard unless a text box (filter, path, rename, dialog) is
+        // being edited. egui drops a text box's focus at the start of the frame in which
+        // Escape or Enter ends the edit, so also skip that frame: the key belongs to the
+        // text box (e.g. Escape cancels a rename) and must not trigger a shortcut too.
+        let text_editing = ctx.text_edit_focused() || self.text_was_focused;
+        if self.dialog.is_none() && !text_editing {
             // egui moves focus between buttons on Tab/arrows before this code runs;
             // drop that focus so those keys drive the listers instead.
             ctx.memory_mut(|memory| {
@@ -878,6 +905,9 @@ impl eframe::App for ExplorerApp {
             if let Some(request) = output.drop {
                 self.drop_items(&request, &ctx);
             }
+            if let Some((original, name)) = output.rename {
+                self.finish_rename(index, &original, &name, &ctx);
+            }
             if let Some(error) = output.error {
                 self.set_status(error, true);
             }
@@ -887,6 +917,7 @@ impl eframe::App for ExplorerApp {
             self.execute(command, &ctx);
         }
 
+        self.text_was_focused = ctx.text_edit_focused();
         dnd::show_drag_label(&ctx);
         self.show_dialog(&ctx);
         if !self.operations.is_empty() {

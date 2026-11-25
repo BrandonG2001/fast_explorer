@@ -21,6 +21,20 @@ All notable changes to this project are documented here. The format follows
   system clipboard in the format other file managers use, so files move between
   Fast Explorer and Explorer (or a Linux file manager) both ways. Pasting what was
   cut in Fast Explorer moves it; anything else is copied.
+- Rename in place: F2 edits the name in its row with the name (without extension)
+  pre-selected; Enter or clicking elsewhere confirms, Escape cancels. Replaces the
+  rename dialog.
+- Symbolic links are shown as links: italic names, an arrow on the icon, and the type
+  "Link", "Folder link" or, in red, "Broken link".
+- Free space on the drive in each lister's status line.
+- The window title shows the active folder.
+- Escape clears the quick filter.
+- Right-clicking empty space offers New folder, Paste, Select all and Refresh.
+- Column widths are remembered between sessions (the splitter already was).
+
+### Changed
+
+- File names use the theme's strong text colour, easier to read than egui's grey.
 
 ### Fixed
 
@@ -29,6 +43,8 @@ All notable changes to this project are documented here. The format follows
   feature had been left off along with its other defaults.
 - Shift+Delete (delete permanently) never worked on Windows: the window layer
   treated it as "cut". The app now receives these keys itself.
+- The key that ends text editing (Escape, Enter) no longer also triggers a lister
+  shortcut in the same frame; e.g. Enter in the path bar no longer opens an item too.
 
 ## [0.2.0] - 2026-11-24
 

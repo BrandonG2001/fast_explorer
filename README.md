@@ -57,7 +57,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Arrows, PgUp/PgDn, Home/End | Move cursor (Shift extends, Ctrl moves without selecting) |
 | Space / Insert | Toggle selection |
 | Ctrl+A / Ctrl+Shift+A | Select all / none |
-| F2 | Rename |
+| F2 | Rename in place (Enter confirms, Escape cancels) |
 | F5 / F6 | Copy / move to the other lister |
 | F7 | New folder |
 | Delete, F8 | Delete to recycle bin / trash |
@@ -67,7 +67,7 @@ the window icon on all platforms comes from `assets/icon.png`.
 | Ctrl+T / Ctrl+W / Ctrl+Tab | New / close / next tab |
 | Ctrl+U | Swap listers |
 | Ctrl+M | Show the same folder in the other lister |
-| Ctrl+L / Ctrl+F | Edit path / quick filter |
+| Ctrl+L / Ctrl+F | Edit path / quick filter (Escape clears it) |
 | Ctrl+D | Add current folder to favorites |
 | Ctrl+Shift+C | Copy selected paths |
 | Ctrl+Z | Undo the last move or rename |

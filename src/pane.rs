@@ -2,7 +2,7 @@
 //! a quick filter, sorting and selection.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -50,6 +50,26 @@ pub struct ViewStats {
     pub selected_bytes: u64,
 }
 
+/// A finished background listing.
+#[derive(Debug)]
+struct Listing {
+    entries: Vec<FileEntry>,
+    /// Space available to the user on the folder's drive.
+    free_space: Option<u64>,
+}
+
+/// An in-place rename in progress (F2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineRename {
+    /// The entry's name when renaming started; it identifies the row even if the
+    /// listing reloads meanwhile.
+    pub original: OsString,
+    /// The name being typed.
+    pub text: String,
+    /// Set until the text box has taken focus and selected the name.
+    pub needs_focus: bool,
+}
+
 /// What to restore after a listing (re)loads.
 #[derive(Debug, Default)]
 struct Restore {
@@ -74,7 +94,9 @@ pub struct Tab {
     sort: SortSpec,
     show_hidden: bool,
     state: LoadState,
-    pending: Option<Receiver<FsResult<Vec<FileEntry>>>>,
+    pending: Option<Receiver<FsResult<Listing>>>,
+    free_space: Option<u64>,
+    renaming: Option<InlineRename>,
     restore: Restore,
     stats: ViewStats,
     scroll_to_cursor: bool,
@@ -105,6 +127,8 @@ impl Tab {
             pending: None,
             restore: Restore::default(),
             stats: ViewStats::default(),
+            free_space: None,
+            renaming: None,
             scroll_to_cursor: false,
         };
         tab.start_load(ctx);
@@ -144,6 +168,44 @@ impl Tab {
     /// The current sort order.
     pub fn sort(&self) -> SortSpec {
         self.sort
+    }
+
+    /// Free space on this folder's drive, as of the last load.
+    pub fn free_space(&self) -> Option<u64> {
+        self.free_space
+    }
+
+    /// Start renaming the cursor entry in place.
+    pub fn start_rename(&mut self) {
+        self.renaming = self.cursor_entry().map(|entry| InlineRename {
+            original: entry.os_name().to_os_string(),
+            text: entry.name().to_owned(),
+            needs_focus: true,
+        });
+    }
+
+    /// Take the in-progress rename out while drawing (see [`Self::put_rename`]).
+    pub fn take_rename(&mut self) -> Option<InlineRename> {
+        self.renaming.take()
+    }
+
+    /// Put an in-progress rename back after drawing.
+    pub fn put_rename(&mut self, rename: InlineRename) {
+        self.renaming = Some(rename);
+    }
+
+    /// Clear the quick filter.
+    ///
+    /// # Returns
+    ///
+    /// `true` if there was a filter to clear.
+    pub fn clear_filter(&mut self) -> bool {
+        if self.filter.is_empty() {
+            return false;
+        }
+        self.filter.clear();
+        self.rebuild_view();
+        true
     }
 
     /// Cached status-bar numbers.
@@ -251,6 +313,7 @@ impl Tab {
 
     fn reset_for_new_folder(&mut self, cursor_name: Option<Box<str>>, ctx: &egui::Context) {
         self.filter.clear();
+        self.renaming = None;
         self.restore = Restore {
             selected: HashSet::new(),
             cursor: cursor_name,
@@ -268,7 +331,10 @@ impl Tab {
         thread::spawn(move || {
             let result = list_directory(&path).map(|mut entries| {
                 sort_entries(&mut entries, sort);
-                entries
+                Listing {
+                    entries,
+                    free_space: fs4::available_space(&path).ok(),
+                }
             });
             // Fails only if the tab moved on and dropped the receiver: stale result, ignore.
             if sender.send(result).is_ok() {
@@ -291,8 +357,9 @@ impl Tab {
         };
         self.pending = None;
         match result {
-            Ok(entries) => {
-                self.entries = entries;
+            Ok(listing) => {
+                self.entries = listing.entries;
+                self.free_space = listing.free_space;
                 self.state = LoadState::Ready;
             }
             Err(error) => {
@@ -730,6 +797,28 @@ mod tests {
         tab.apply_sizes(&HashMap::from([(OsStr::new("sub"), 4096)]));
         assert_eq!(tab.cursor_entry().and_then(FileEntry::size), Some(4096));
         assert_eq!(tab.stats().selected_bytes, 4096);
+    }
+
+    #[test]
+    fn listing_reports_free_space() {
+        let (_temp, tab, _ctx) = fixture();
+        assert!(tab.free_space().is_some_and(|bytes| bytes > 0));
+    }
+
+    #[test]
+    fn rename_starts_on_cursor_and_filter_clears() {
+        let (_temp, mut tab, _ctx) = fixture();
+        assert!(tab.jump_to_prefix("b"));
+        tab.start_rename();
+        let rename = tab.take_rename().expect("rename started");
+        assert_eq!(rename.original, OsString::from("b.txt"));
+        assert_eq!(rename.text, "b.txt");
+
+        assert!(!tab.clear_filter(), "nothing to clear");
+        tab.filter_mut().push_str("txt");
+        tab.rebuild_view();
+        assert!(tab.clear_filter());
+        assert_eq!(tab.stats().visible, 4);
     }
 
     #[test]
