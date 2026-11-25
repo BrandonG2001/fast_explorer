@@ -426,16 +426,7 @@ mod everything {
         /// Load the DLL from next to the executable (where release packages put it),
         /// or in debug builds from the repository's `vendor` folder.
         fn load() -> Option<Self> {
-            let beside_exe = std::env::current_exe()
-                .ok()
-                .and_then(|exe| Some(exe.parent()?.join("Everything64.dll")));
-            let vendored = cfg!(debug_assertions).then(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/everything/Everything64.dll")
-            });
-            let path = beside_exe
-                .into_iter()
-                .chain(vendored)
-                .find(|path| path.is_file())?;
+            let path = crate::bundled::library_path("Everything64.dll", "everything")?;
             // SAFETY: the file is the voidtools Everything SDK DLL (MIT licensed,
             // Authenticode-signed; SHA-256 in vendor/everything/LICENSE.txt). Loading it
             // runs only its standard DLL initialisation.

@@ -60,9 +60,12 @@ jobs:
           $name = "fast_explorer-$env:GITHUB_REF_NAME-${{ matrix.target }}"
           New-Item -ItemType Directory $name | Out-Null
           Copy-Item target/release/fast_explorer.exe, README.md, CHANGELOG.md, LICENSE $name
-          # The Everything SDK DLL is loaded from next to the exe (search, folder sizes).
-          Copy-Item vendor/everything/Everything64.dll $name
-          Copy-Item vendor/everything/LICENSE.txt "$name/Everything-SDK-LICENSE.txt"
+          # Libraries loaded from next to the exe: Everything SDK (search, folder sizes)
+          # and PDFium (PDF previews), with every license they require.
+          Copy-Item vendor/everything/Everything64.dll, vendor/pdfium/pdfium.dll $name
+          New-Item -ItemType Directory "$name/licenses" | Out-Null
+          Copy-Item vendor/everything/LICENSE.txt "$name/licenses/Everything-SDK.txt"
+          Copy-Item vendor/pdfium/licenses "$name/licenses/pdfium" -Recurse
           Compress-Archive -Path $name -DestinationPath "$name.zip"
 
       - name: Package (Linux)
@@ -72,6 +75,10 @@ jobs:
           name="fast_explorer-$GITHUB_REF_NAME-${{ matrix.target }}"
           mkdir "$name"
           cp target/release/fast_explorer README.md CHANGELOG.md LICENSE "$name/"
+          # PDFium (PDF previews) is loaded from next to the executable.
+          cp vendor/pdfium/libpdfium.so "$name/"
+          mkdir -p "$name/licenses"
+          cp -r vendor/pdfium/licenses "$name/licenses/pdfium"
           tar -czf "$name.tar.gz" "$name"
 
       - uses: actions/upload-artifact@v7

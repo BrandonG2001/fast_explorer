@@ -15,7 +15,7 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
   moves), and from other programs into a lister.
 - **File clipboard**: Ctrl+C / Ctrl+X / Ctrl+V work with Explorer and Linux file
   managers in both directions.
-- **Preview pane** (Alt+P) for images, text files and folders.
+- **Preview pane** (Alt+P) for images, PDFs (first page), text files and folders.
 - **Search** (Ctrl+Shift+F): words or wildcards, in the current folder tree or
   everywhere; uses Everything on Windows when it is running, otherwise a built-in
   parallel search.
@@ -103,6 +103,7 @@ The in-app **Help** button lists the same table.
 | `src/lister.rs` | Drawing a lister: tabs, path bar, filter, file table, status |
 | `src/search.rs` | Search engines: Everything SDK bindings and built-in parallel search |
 | `src/search_panel.rs` | Search panel UI |
+| `src/bundled.rs` | Locates the native libraries shipped beside the executable |
 | `vendor/everything/` | Everything SDK DLL (MIT) loaded at run time on Windows |
 | `src/preview.rs` | Preview pane and its background loader |
 | `src/pane.rs` | Lister/tab state: history, async loading, filter, sort, selection |
@@ -127,6 +128,12 @@ The in-app **Help** button lists the same table.
 | `.github/` | CI, benchmark and release workflows (see below) |
 
 ## Development
+
+PDF previews need the PDFium library; fetch it once into `vendor/pdfium/`
+(git-ignored) with `bash .github/scripts/fetch-pdfium.sh win-x64` (or `linux-x64`,
+`linux-arm64`). Without it the app runs normally and reports that PDF previews are
+unavailable.
+
 
 ```sh
 cargo test

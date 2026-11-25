@@ -6,10 +6,13 @@
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use egui::{ColorImage, RichText, TextureHandle, TextureOptions, Ui};
+use image::DynamicImage;
+use pdfium_render::prelude::{PdfRenderConfig, Pdfium, PdfiumError};
 
 use crate::format::{format_size, format_time, path_label};
 
@@ -71,23 +74,66 @@ pub fn load(path: &Path) -> Loaded {
     if is_image && metadata.len() <= MAX_IMAGE_BYTES {
         return load_image(path);
     }
+    let is_pdf = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
+    if is_pdf {
+        return load_pdf(path);
+    }
     load_text(path)
+}
+
+/// Scale an image down to at most [`MAX_IMAGE_SIDE`] pixels per side for display.
+fn to_color_image(image: DynamicImage) -> ColorImage {
+    // `thumbnail` keeps the aspect ratio and is much faster than `resize`.
+    let image = if image.width().max(image.height()) > MAX_IMAGE_SIDE {
+        image.thumbnail(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE)
+    } else {
+        image
+    };
+    let rgba = image.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())
+}
+
+/// The PDFium library, bound on first use; `None` if it is not shipped or fails to load.
+fn pdfium() -> Option<&'static Pdfium> {
+    static PDFIUM: OnceLock<Option<Pdfium>> = OnceLock::new();
+    PDFIUM
+        .get_or_init(|| {
+            let path =
+                crate::bundled::library_path(Pdfium::pdfium_platform_library_name(), "pdfium")?;
+            Pdfium::bind_to_library(path).ok().map(Pdfium::new)
+        })
+        .as_ref()
+}
+
+/// Render a PDF's first page.
+fn load_pdf(path: &Path) -> Loaded {
+    let Some(pdfium) = pdfium() else {
+        return Loaded::Error("PDF preview needs the PDFium library, which was not found".into());
+    };
+    match render_first_page(pdfium, path) {
+        Ok(image) => Loaded::Image(to_color_image(image)),
+        Err(error) => Loaded::Error(format!("cannot render PDF: {error}")),
+    }
+}
+
+/// Render page one at preview size.
+fn render_first_page(pdfium: &Pdfium, path: &Path) -> Result<DynamicImage, PdfiumError> {
+    let document = pdfium.load_pdf_from_file(path, None)?;
+    let page = document.pages().first()?;
+    let side = MAX_IMAGE_SIDE as i32;
+    let config = PdfRenderConfig::new()
+        .set_target_width(side)
+        .set_maximum_height(side);
+    page.render_with_config(&config)?.as_image()
 }
 
 /// Decode an image and scale it down to at most [`MAX_IMAGE_SIDE`] pixels per side.
 fn load_image(path: &Path) -> Loaded {
     match image::open(path) {
-        Ok(image) => {
-            // `thumbnail` keeps the aspect ratio and is much faster than `resize`.
-            let image = if image.width().max(image.height()) > MAX_IMAGE_SIDE {
-                image.thumbnail(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE)
-            } else {
-                image
-            };
-            let rgba = image.to_rgba8();
-            let size = [rgba.width() as usize, rgba.height() as usize];
-            Loaded::Image(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
-        }
+        Ok(image) => Loaded::Image(to_color_image(image)),
         Err(error) => Loaded::Error(format!("cannot decode image: {error}")),
     }
 }
@@ -301,6 +347,62 @@ mod tests {
             [1024, 256],
             "aspect ratio kept, longest side 1024"
         );
+    }
+
+    /// A minimal valid one-page PDF (a 200 x 100 point page with a filled square).
+    fn tiny_pdf() -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>",
+            "<< /Length 24 >>\nstream\n10 10 50 50 re f\nendstream",
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::with_capacity(objects.len());
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", index + 1).bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for offset in offsets {
+            pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn pdfs_render_their_first_page() {
+        if pdfium().is_none() {
+            eprintln!("skipping: PDFium not available (run .github/scripts/fetch-pdfium.sh)");
+            return;
+        }
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let path = temp.path().join("doc.PDF");
+        fs::write(&path, tiny_pdf()).expect("write pdf");
+        let Loaded::Image(image) = load(&path) else {
+            panic!("expected a rendered page, got {:?}", load(&path));
+        };
+        // A 2:1 page rendered 1024 wide keeps its aspect ratio.
+        assert_eq!(image.size, [1024, 512]);
+    }
+
+    #[test]
+    fn broken_pdfs_report_an_error() {
+        if pdfium().is_none() {
+            return;
+        }
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let path = temp.path().join("broken.pdf");
+        fs::write(&path, b"%PDF-1.4 not really").expect("write");
+        assert!(matches!(load(&path), Loaded::Error(message) if message.contains("PDF")));
     }
 
     #[test]

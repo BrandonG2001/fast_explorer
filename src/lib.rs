@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod batch_rename;
+pub mod bundled;
 pub mod clipboard;
 pub mod command;
 pub mod dialog;

@@ -28,6 +28,9 @@ All notable changes to this project are documented here. The format follows
   put the sidebar on the right, put the preview pane at the bottom, and save the
   whole arrangement (panels, placement and tabs) as a named layout to switch back to
   later. Each panel placement remembers its own size.
+- PDF previews: the preview pane renders a PDF's first page with PDFium (Chrome's PDF
+  engine), shipped with every package (pinned release, SHA-256 verified, with all of
+  its component licenses in `licenses/pdfium`).
 - Windows packages include the Everything SDK DLL (MIT licensed, signed by voidtools).
 
 ### Fixed

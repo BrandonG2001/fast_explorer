@@ -16,6 +16,9 @@ trash = "5.4"
 arboard = "3.7"
 fs4 = "1.1"
 notify = "9.0"
+# Renders PDF pages for the preview; the PDFium library itself ships beside the exe
+# (fetched by .github/scripts/fetch-pdfium.sh) and is loaded at run time.
+pdfium-render = { version = "0.9", default-features = false, features = ["image_latest", "pdfium_latest", "thread_safe"] }
 open = "5.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1.0", features = ["derive"] }
