@@ -21,6 +21,8 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
   parallel search.
 - **Batch rename** (Ctrl+Shift+R): find/replace or numbered templates, with a
   live preview.
+- **Layouts**: stacked or side-by-side listers, movable sidebar and preview, and
+  saved named layouts.
 - **Live refresh**: listers update by themselves when files change outside the app.
 - **Quick filter** (Ctrl+F) that narrows the listing as you type.
 - **Find-as-you-type**: type letters in a lister to jump to the first matching name.

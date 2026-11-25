@@ -24,10 +24,17 @@ All notable changes to this project are documented here. The format follows
   extension and `[F]` full name. A live preview flags invalid, duplicate and
   already-taken names; renaming goes through temporary names so swaps work, rolls
   back on failure, and is undone with one Ctrl+Z.
+- Layout menu: stack the listers (one above the other) instead of side by side,
+  put the sidebar on the right, put the preview pane at the bottom, and save the
+  whole arrangement (panels, placement and tabs) as a named layout to switch back to
+  later. Each panel placement remembers its own size.
 - Windows packages include the Everything SDK DLL (MIT licensed, signed by voidtools).
 
 ### Fixed
 
+- An empty search query no longer lists every file (with Everything) or nothing
+  (built-in): it simply does not search.
+- The preview pane no longer shrinks to one line when nothing is selected.
 - The toolbar's theme selector had no accessible name (screen readers announced an
   unnamed combo box); it is now labelled "Theme".
 

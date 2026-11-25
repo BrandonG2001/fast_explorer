@@ -19,7 +19,9 @@ use crate::ops::{self, OpHandle, OpReport, Operation, TransferKind, UndoEntry};
 use crate::pane::{Pane, SelectMode, Tab};
 use crate::preview::Preview;
 use crate::search_panel::SearchPanel;
-use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings, apply_text_scale};
+use crate::settings::{
+    MAX_ZOOM, MIN_ZOOM, PreviewPlace, Settings, SidebarSide, Split, apply_text_scale,
+};
 use crate::sidebar::{Sidebar, SidebarAction};
 use crate::sort::SortColumn;
 use crate::theme::Theme;
@@ -31,6 +33,8 @@ const PAGE_ROWS: isize = 20;
 const TYPE_AHEAD_RESET_SECS: f64 = 1.0;
 /// Narrowest a lister may be made by dragging the splitter, in points.
 const MIN_LISTER_WIDTH: f32 = 260.0;
+/// Shortest a stacked lister may be made, in points.
+const MIN_LISTER_HEIGHT: f32 = 160.0;
 /// Moves and renames remembered for undo; the oldest are dropped beyond this.
 const MAX_UNDO: usize = 50;
 /// Repaint interval while background operations report progress.
@@ -144,6 +148,11 @@ impl ExplorerApp {
     /// Every tab in both listers.
     fn all_tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
         self.panes.iter_mut().flat_map(Pane::tabs_mut)
+    }
+
+    /// The current settings (read-only; for tests and diagnostics).
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// The folder shown by the active lister's current tab.
@@ -730,6 +739,7 @@ impl ExplorerApp {
                         command = Some(toggle);
                     }
                 }
+                self.layout_menu(ui);
                 ui.separator();
                 for action in [
                     Command::Search,
@@ -772,6 +782,87 @@ impl ExplorerApp {
             });
         });
         command
+    }
+
+    /// The Layout menu: lister split, panel placement, and saved layouts.
+    fn layout_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("Layout", |ui| {
+            let settings = &mut self.settings;
+            let mut stacked = settings.split == Split::Stacked;
+            if ui.checkbox(&mut stacked, "Stack listers").changed() {
+                settings.split = if stacked {
+                    Split::Stacked
+                } else {
+                    Split::SideBySide
+                };
+            }
+            let mut sidebar_right = settings.sidebar_side == SidebarSide::Right;
+            if ui
+                .checkbox(&mut sidebar_right, "Sidebar on the right")
+                .changed()
+            {
+                settings.sidebar_side = if sidebar_right {
+                    SidebarSide::Right
+                } else {
+                    SidebarSide::Left
+                };
+            }
+            let mut preview_bottom = settings.preview_place == PreviewPlace::Bottom;
+            if ui
+                .checkbox(&mut preview_bottom, "Preview at the bottom")
+                .changed()
+            {
+                settings.preview_place = if preview_bottom {
+                    PreviewPlace::Bottom
+                } else {
+                    PreviewPlace::Right
+                };
+            }
+            ui.separator();
+            let mut load = None;
+            let mut delete = None;
+            for (index, layout) in settings.layouts.iter().enumerate() {
+                let response = ui.button(layout.name.as_str());
+                if response.clicked() {
+                    load = Some(index);
+                }
+                response.context_menu(|ui| {
+                    if ui.button("Delete layout").clicked() {
+                        delete = Some(index);
+                        ui.close();
+                    }
+                });
+            }
+            if ui.button("Save current layout...").clicked() {
+                self.dialog = Some(Dialog::SaveLayout(String::new()));
+                ui.close();
+            }
+            if let Some(index) = delete {
+                self.settings.layouts.remove(index);
+            }
+            if let Some(index) = load {
+                self.load_layout(index, ui.ctx());
+                ui.close();
+            }
+        });
+    }
+
+    /// Switch to saved layout `index`, reopening the listers on its tabs.
+    fn load_layout(&mut self, index: usize, ctx: &egui::Context) {
+        let Some(layout) = self.settings.layouts.get(index).cloned() else {
+            return;
+        };
+        self.settings.apply_layout(&layout);
+        let settings = &self.settings;
+        self.panes = [0, 1].map(|pane| {
+            Pane::new(
+                &settings.tabs[pane],
+                settings.active_tabs[pane],
+                settings.show_hidden,
+                ctx,
+            )
+        });
+        self.set_status(format!("Layout \"{}\" loaded", layout.name), false);
     }
 
     /// Bottom function bar (Opus / commander style), progress and status.
@@ -832,13 +923,25 @@ impl ExplorerApp {
         }
         let [left, right] = &mut self.panes;
         let mut outputs = Vec::with_capacity(2);
-        let width = ui.available_width();
-        // Clamp the splitter so neither lister is squeezed off-screen (e.g. after zooming).
-        let max_left = (width - MIN_LISTER_WIDTH).max(MIN_LISTER_WIDTH);
-        egui::Panel::left("left_lister")
+        // The first lister is a resizable panel (left, or top when stacked); the
+        // second fills the rest. The splitter is clamped so neither is squeezed away.
+        let (first, extent, minimum) = match self.settings.split {
+            Split::SideBySide => (
+                egui::Panel::left("left_lister"),
+                ui.available_width(),
+                MIN_LISTER_WIDTH,
+            ),
+            Split::Stacked => (
+                egui::Panel::top("top_lister"),
+                ui.available_height(),
+                MIN_LISTER_HEIGHT,
+            ),
+        };
+        let maximum = (extent - minimum).max(minimum);
+        first
             .resizable(true)
-            .default_size(width / 2.0)
-            .size_range(MIN_LISTER_WIDTH..=max_left)
+            .default_size(extent / 2.0)
+            .size_range(minimum..=maximum)
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 outputs.push((0, show_lister(ui, left, 0, style(0))))
@@ -919,6 +1022,17 @@ impl ExplorerApp {
                 apply_text_scale(ctx, self.settings.text_scale);
             }
             Dialog::BatchRename(rename) => self.apply_batch_rename(*rename, ctx),
+            Dialog::SaveLayout(name) => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return self.set_status("A layout needs a name", true);
+                }
+                let tabs = self.panes.each_ref().map(Pane::tab_paths);
+                let active = self.panes.each_ref().map(Pane::active_index);
+                let layout = self.settings.capture_layout(name.to_owned(), tabs, active);
+                self.settings.save_layout(layout);
+                self.set_status(format!("Layout \"{name}\" saved"), false);
+            }
             Dialog::Help => {}
         }
     }
@@ -979,7 +1093,12 @@ impl eframe::App for ExplorerApp {
         commands.extend(self.function_bar(ui));
         if self.settings.show_sidebar {
             let current = self.active_tab().path().to_path_buf();
-            let action = egui::Panel::left("sidebar")
+            let panel = match self.settings.sidebar_side {
+                // A separate id per side, so each placement remembers its own size.
+                SidebarSide::Left => egui::Panel::left("sidebar_left"),
+                SidebarSide::Right => egui::Panel::right("sidebar_right"),
+            };
+            let action = panel
                 .resizable(true)
                 .default_size(220.0)
                 .show(ui, |ui| {
@@ -1011,10 +1130,21 @@ impl eframe::App for ExplorerApp {
             let cursor = tab
                 .cursor_entry()
                 .map(|entry| tab.path().join(entry.os_name()));
-            egui::Panel::right("preview")
+            // A separate id per placement: a width remembered on the right must not
+            // become the height at the bottom.
+            let (panel, default_size) = match self.settings.preview_place {
+                PreviewPlace::Right => (egui::Panel::right("preview_right"), 320.0),
+                PreviewPlace::Bottom => (egui::Panel::bottom("preview_bottom"), 240.0),
+            };
+            panel
                 .resizable(true)
-                .default_size(320.0)
-                .show(ui, |ui| self.preview.show(ui, cursor));
+                .default_size(default_size)
+                .show(ui, |ui| {
+                    self.preview.show(ui, cursor);
+                    // Keep the panel's size even when the preview is a single line
+                    // ("Nothing selected"), instead of shrinking to fit it.
+                    ui.allocate_space(ui.available_size());
+                });
         }
         let outputs = egui::CentralPanel::default()
             .show(ui, |ui| self.listers(ui))

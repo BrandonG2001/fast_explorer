@@ -14,7 +14,7 @@ use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{Queryable, by};
 use fast_explorer::app::ExplorerApp;
-use fast_explorer::settings::Settings;
+use fast_explorer::settings::{Settings, Split};
 use tempfile::TempDir;
 
 /// How long to wait for background work (directory loads, file operations).
@@ -160,16 +160,22 @@ fn search_finds_nested_files_and_reveals_them() {
 
     harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
     harness.run_steps(2);
+    harness
+        .get(by().label("Search for").role(Role::TextInput))
+        .focus();
+    type_text(&mut harness, "needle");
+    press(&mut harness, Key::Enter);
     let deadline = Instant::now() + WAIT;
     // Everything indexes a brand-new file within moments; the built-in walk sees it at
-    // once. Re-run the search until the result shows up.
+    // once. Re-run the same query until the result shows up.
     while harness.query_by_label("needle.txt").is_none() {
         assert!(Instant::now() < deadline, "search never found needle.txt");
-        harness.get_by_label("Search").click();
-        type_text(&mut harness, "needle");
-        press(&mut harness, Key::Enter);
         harness.run_steps(5);
         thread::sleep(Duration::from_millis(100));
+        if harness.query_by_label("needle.txt").is_none() {
+            harness.get_by_label("Search").click();
+            harness.run_steps(2);
+        }
     }
 
     // Clicking the result reveals it: the active lister moves into "sub".
@@ -216,6 +222,31 @@ fn batch_rename_replaces_text_in_selected_names() {
         temp.path().join("sub").is_dir(),
         "names without a match are untouched"
     );
+}
+
+#[test]
+fn layout_menu_stacks_listers_and_saves_layouts() {
+    let temp = fixture();
+    let mut harness = start(temp.path());
+    wait_for(&mut harness, "a.txt");
+
+    harness.get_by_label("Layout").click();
+    harness.run_steps(2);
+    harness.get_by_label("Stack listers").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().settings().split, Split::Stacked);
+
+    // Clicking an item closes the menu; reopen it to save the layout.
+    harness.get_by_label("Layout").click();
+    harness.run_steps(2);
+    harness.get_by_label("Save current layout...").click();
+    wait_for(&mut harness, "Save layout");
+    type_text(&mut harness, "Review");
+    press(&mut harness, Key::Enter);
+    let layouts = &harness.state().settings().layouts;
+    assert_eq!(layouts.len(), 1);
+    assert_eq!(layouts[0].name, "Review");
+    assert_eq!(layouts[0].split, Split::Stacked);
 }
 
 #[test]

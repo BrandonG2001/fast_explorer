@@ -141,6 +141,8 @@ pub enum Dialog {
     Settings(Preferences),
     /// Rename many items at once.
     BatchRename(Box<BatchRename>),
+    /// Name the current layout to save it.
+    SaveLayout(String),
     /// Keyboard shortcut reference.
     Help,
 }
@@ -191,6 +193,7 @@ impl Dialog {
             Self::Conflict { merge: false, .. } => "File already exists".to_owned(),
             Self::Settings(_) => "Settings".to_owned(),
             Self::BatchRename(rename) => format!("Rename {} item(s)", rename.originals.len()),
+            Self::SaveLayout(_) => "Save layout".to_owned(),
             Self::Help => "Keyboard shortcuts".to_owned(),
         }
     }
@@ -312,6 +315,10 @@ impl Dialog {
             }
             Self::Settings(preferences) => settings_grid(ui, preferences),
             Self::BatchRename(rename) => batch_rename_form(ui, rename),
+            Self::SaveLayout(name) => {
+                ui.label("Layout name (an existing name is replaced):");
+                focused_text_edit(ui, name);
+            }
             Self::Help => help_grid(ui),
         }
     }

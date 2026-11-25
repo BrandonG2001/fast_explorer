@@ -44,18 +44,23 @@ impl SearchPanel {
             search.poll();
         }
         ui.horizontal(|ui| {
-            let response = ui.add(
-                TextEdit::singleline(&mut self.query)
-                    .hint_text("Words, or wildcards such as *.rs")
-                    .desired_width(320.0),
-            );
+            let label = ui.label("Search for");
+            let response = ui
+                .add(
+                    TextEdit::singleline(&mut self.query)
+                        .hint_text("Words, or wildcards such as *.rs")
+                        .desired_width(320.0),
+                )
+                .labelled_by(label.id);
             if std::mem::take(&mut self.focus_query) {
                 response.request_focus();
             }
             let submitted =
                 response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             ui.checkbox(&mut self.everywhere, "Everywhere");
-            if ui.button("Search").clicked() || submitted {
+            // An empty query would make Everything list every file; search for nothing.
+            let has_query = !self.query.trim().is_empty();
+            if (ui.button("Search").clicked() || submitted) && has_query {
                 let scope = if self.everywhere {
                     Scope::Everywhere
                 } else {
