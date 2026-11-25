@@ -353,7 +353,7 @@ impl Walk<'_> {
 const INDEX_TOLERANCE: f64 = 0.005;
 
 /// Whether an indexed folder size is noticeably different from the measured one,
-/// meaning the index is out of date (beyond [`INDEX_TOLERANCE`]).
+/// meaning the index is out of date (more than half a percent apart).
 ///
 /// # Arguments
 ///
