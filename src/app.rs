@@ -20,6 +20,7 @@ use crate::pane::{Pane, SelectMode, Tab};
 use crate::preview::Preview;
 use crate::settings::{MAX_ZOOM, MIN_ZOOM, Settings};
 use crate::sidebar::{Sidebar, SidebarAction};
+use crate::sort::SortColumn;
 use crate::theme::Theme;
 use crate::watch::{self, FolderWatcher};
 
@@ -78,11 +79,14 @@ impl ExplorerApp {
     ///
     /// * `creation` - eframe's start-up context (egui context + persistent storage).
     pub fn new(creation: &eframe::CreationContext<'_>) -> Self {
-        let settings: Settings = creation
+        let mut settings: Settings = creation
             .storage
             .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
             .unwrap_or_default();
         let ctx = &creation.egui_ctx;
+        if !settings.columns.contains(&SortColumn::Name) {
+            settings.columns.insert(0, SortColumn::Name);
+        }
         settings.theme.apply(ctx);
         ctx.set_zoom_factor(settings.zoom.clamp(MIN_ZOOM, MAX_ZOOM));
         // `[0, 1].map(..)` builds a fixed-size array `[Pane; 2]` without a Vec.
@@ -720,9 +724,11 @@ impl ExplorerApp {
     fn listers(&mut self, ui: &mut Ui) -> Vec<(usize, ListerOutput)> {
         let active = self.active_index();
         let folder_color = self.settings.theme.folder_color();
+        let columns = &self.settings.columns;
         let style = |index: usize| ListerStyle {
             is_active: index == active,
             folder_color,
+            columns,
         };
         if !self.settings.dual_pane {
             let output = show_lister(ui, &mut self.panes[active], active, style(active));
@@ -904,6 +910,9 @@ impl eframe::App for ExplorerApp {
             }
             if let Some(request) = output.drop {
                 self.drop_items(&request, &ctx);
+            }
+            if let Some(columns) = output.columns {
+                self.settings.columns = columns;
             }
             if let Some((original, name)) = output.rename {
                 self.finish_rename(index, &original, &name, &ctx);

@@ -11,7 +11,7 @@ use crate::dnd::{self, DraggedItems, DropRequest, DropState};
 use crate::entry::{FileEntry, LinkKind};
 use crate::format::{format_size, path_label};
 use crate::pane::{InlineRename, LoadState, Pane, SelectMode, Tab};
-use crate::sort::SortColumn;
+use crate::sort::{SortColumn, move_column, toggle_column};
 
 /// What happened in a lister this frame that the app must handle.
 #[derive(Debug)]
@@ -28,24 +28,36 @@ pub struct ListerOutput {
     pub rect: egui::Rect,
     /// An in-place rename the user confirmed: (original name, new name).
     pub rename: Option<(std::ffi::OsString, String)>,
+    /// A new column layout chosen from the header menu.
+    pub columns: Option<Vec<SortColumn>>,
 }
 
-/// Colours and flags the lister needs from the app.
+/// Colours, flags and layout the lister needs from the app.
+///
+/// `<'a>` is a lifetime: the style borrows the column list from the settings for
+/// as long as the lister is being drawn, without copying it.
 #[derive(Debug, Clone, Copy)]
-pub struct ListerStyle {
+pub struct ListerStyle<'a> {
     /// Whether this lister has keyboard focus.
     pub is_active: bool,
     /// Colour for folder icons and names.
     pub folder_color: Color32,
+    /// Visible columns, in order.
+    pub columns: &'a [SortColumn],
 }
 
-/// Table columns: (sort column, header label).
-const COLUMNS: [(SortColumn, &str); 4] = [
-    (SortColumn::Name, "Name"),
-    (SortColumn::Size, "Size"),
-    (SortColumn::Kind, "Type"),
-    (SortColumn::Modified, "Modified"),
-];
+/// The table's sizing rule for each column: Name takes the remaining width.
+fn column_spec(column: SortColumn) -> Column {
+    match column {
+        SortColumn::Name => Column::remainder().at_least(80.0).clip(true),
+        SortColumn::Size => Column::initial(72.0).at_least(40.0),
+        SortColumn::Kind => Column::initial(64.0).at_least(40.0).clip(true),
+        SortColumn::Attributes => Column::initial(64.0).at_least(40.0).clip(true),
+        SortColumn::Modified | SortColumn::Created => {
+            Column::initial(122.0).at_least(60.0).clip(true)
+        }
+    }
+}
 
 /// Draw a lister pane.
 ///
@@ -73,6 +85,7 @@ pub fn show_lister(
         drop: None,
         rect: ui.max_rect(),
         rename: None,
+        columns: None,
     };
     // Registered before the content, so rows and buttons drawn later sit on top of it:
     // it only receives clicks on empty space, and accepts drops into this folder.
@@ -366,27 +379,34 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
     let folder = tab.path().to_path_buf();
 
     let mut table = TableBuilder::new(ui)
+        // Each column layout keeps its own saved widths, so reordering columns never
+        // applies one column's width to another.
+        .id_salt(("file_table", style.columns))
         .striped(true)
         .resizable(true)
         .sense(Sense::click_and_drag())
         .cell_layout(Layout::left_to_right(Align::Center))
-        .column(Column::remainder().at_least(80.0).clip(true))
-        .column(Column::initial(72.0).at_least(40.0))
-        .column(Column::initial(64.0).at_least(40.0).clip(true))
-        .column(Column::initial(122.0).at_least(60.0).clip(true))
         .auto_shrink(false);
+    for &column in style.columns {
+        table = table.column(column_spec(column));
+    }
     if let Some(row) = scroll_to {
         table = table.scroll_to_row(row, None);
     }
 
     table
         .header(row_height + 2.0, |mut header| {
-            for (column, label) in COLUMNS {
+            for &column in style.columns {
                 header.col(|ui| {
                     let response = ui.add_sized(
                         ui.available_size(),
-                        egui::Button::selectable(sort.column == column, label),
+                        egui::Button::selectable(sort.column == column, column.label()),
                     );
+                    response.context_menu(|ui| {
+                        if let Some(columns) = column_menu(ui, style.columns, column) {
+                            output.columns = Some(columns);
+                        }
+                    });
                     if sort.column == column {
                         paint_sort_arrow(ui, response.rect, sort.descending);
                     }
@@ -418,25 +438,32 @@ fn file_table(ui: &mut Ui, tab: &mut Tab, style: ListerStyle, output: &mut Liste
                 } else {
                     text_color
                 };
-                row.col(|ui| {
-                    paint_icon(ui, entry, style.folder_color);
-                    match renaming.as_mut() {
-                        Some(rename) if rename.original == entry.os_name() => {
-                            if let Some(name) = rename_box(ui, rename) {
-                                rename_finished = true;
-                                output.rename = name.map(|name| (rename.original.clone(), name));
+                for &column in style.columns {
+                    row.col(|ui| match column {
+                        SortColumn::Name => {
+                            paint_icon(ui, entry, style.folder_color);
+                            match renaming.as_mut() {
+                                Some(rename) if rename.original == entry.os_name() => {
+                                    if let Some(name) = rename_box(ui, rename) {
+                                        rename_finished = true;
+                                        output.rename =
+                                            name.map(|name| (rename.original.clone(), name));
+                                    }
+                                }
+                                _ => name_text(ui, entry, text_color),
                             }
                         }
-                        _ => name_text(ui, entry, text_color),
-                    }
-                });
-                row.col(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        cell_text(ui, entry.size_text(), text_color);
+                        SortColumn::Size => {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                cell_text(ui, entry.size_text(), text_color);
+                            });
+                        }
+                        SortColumn::Kind => cell_text(ui, entry.kind_text(), text_color),
+                        SortColumn::Modified => cell_text(ui, entry.modified_text(), text_color),
+                        SortColumn::Created => cell_text(ui, entry.created_text(), text_color),
+                        SortColumn::Attributes => cell_text(ui, entry.attributes(), text_color),
                     });
-                });
-                row.col(|ui| cell_text(ui, entry.kind_text(), text_color));
-                row.col(|ui| cell_text(ui, entry.modified_text(), text_color));
+                }
 
                 let response = row.response();
                 if style.is_active && cursor == Some(entry_index) {
@@ -550,6 +577,37 @@ fn stem_chars(name: &str) -> usize {
         Some(dot) if dot > 0 => name[..dot].chars().count(),
         _ => name.chars().count(),
     }
+}
+
+/// The column header's right-click menu: show or hide columns, move this one.
+///
+/// # Returns
+///
+/// The new column layout, if the user changed it.
+fn column_menu(
+    ui: &mut Ui,
+    columns: &[SortColumn],
+    clicked: SortColumn,
+) -> Option<Vec<SortColumn>> {
+    let mut changed = None;
+    for column in SortColumn::ALL {
+        let mut shown = columns.contains(&column);
+        let checkbox = ui.add_enabled(
+            column != SortColumn::Name,
+            egui::Checkbox::new(&mut shown, column.label()),
+        );
+        if checkbox.changed() {
+            changed = Some(toggle_column(columns, column));
+        }
+    }
+    ui.separator();
+    for (label, step) in [("Move left", -1), ("Move right", 1)] {
+        if ui.button(format!("{label}: {}", clicked.label())).clicked() {
+            changed = Some(move_column(columns, clicked, step));
+            ui.close();
+        }
+    }
+    changed
 }
 
 /// A menu entry labelled with a command and its shortcut; `true` when clicked.

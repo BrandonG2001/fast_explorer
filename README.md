@@ -19,6 +19,8 @@ A fast, keyboard-friendly, dual-pane file manager written in Rust, inspired by
 - **Quick filter** (Ctrl+F) that narrows the listing as you type.
 - **Find-as-you-type**: type letters in a lister to jump to the first matching name.
 - **Sidebar** with favorites and a folder tree that expands to the current folder.
+- **Configurable columns** (right-click a header): Name, Size, Type, Modified,
+  Created and Attributes.
 - **Natural sorting** (`file2` before `file10`), folders first, by name/size/type/date.
 - **Background file operations** with progress bars and cancel buttons: copy, move,
   delete to recycle bin/trash, permanent delete. Folder trees are copied in parallel.

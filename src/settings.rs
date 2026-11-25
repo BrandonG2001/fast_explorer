@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ops::ConflictPolicy;
 use crate::pane::home_dir;
+use crate::sort::SortColumn;
 use crate::theme::Theme;
 
 /// Smallest allowed UI zoom factor.
@@ -32,6 +33,8 @@ pub struct Settings {
     pub show_hidden: bool,
     /// Show the preview pane.
     pub show_preview: bool,
+    /// Visible lister columns, in order (Name is always included).
+    pub columns: Vec<SortColumn>,
     /// Conflict policy pre-selected in copy/move dialogs.
     pub conflict_policy: ConflictPolicy,
     /// Favorite folders shown in the sidebar.
@@ -63,6 +66,7 @@ impl Default for Settings {
             show_sidebar: true,
             show_hidden: false,
             show_preview: false,
+            columns: SortColumn::DEFAULT_VISIBLE.to_vec(),
             conflict_policy: ConflictPolicy::default(),
             favorites,
             tabs: [vec![home.clone()], vec![home]],

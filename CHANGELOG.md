@@ -31,6 +31,9 @@ All notable changes to this project are documented here. The format follows
 - Escape clears the quick filter.
 - Right-clicking empty space offers New folder, Paste, Select all and Refresh.
 - Column widths are remembered between sessions (the splitter already was).
+- Configurable columns: right-click a column header to show or hide columns or move
+  them left or right; new Created and Attributes columns (Windows attribute letters,
+  Unix permissions), both sortable. The layout is saved and shared by both listers.
 
 ### Changed
 
